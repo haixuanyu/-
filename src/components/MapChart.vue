@@ -13,7 +13,8 @@ import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import earthFlyLine from 'earth-flyline'
 import ChinaMapView from './ChinaMapView.vue'
 import { feature } from 'topojson-client'
-import { BufferGeometry, BufferAttribute, ShaderMaterial, Points, AdditiveBlending, TextureLoader, Color } from 'three'
+import { BufferGeometry, BufferAttribute, ShaderMaterial, Points, AdditiveBlending } from 'three'
+import { TOPO_URL, buildFlyLines } from '../constants/mapData.js'
 
 const globeRef = ref(null)
 const chinaMapRef = ref(null)
@@ -24,8 +25,6 @@ let cachedGeoJSON = null
 let stars = null
 let starMaterial = null
 let starAnimId = null
-
-const TOPO_URL = 'https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json'
 
 const config = {
   R: 150,
@@ -67,30 +66,7 @@ function initGlobe() {
 
 
 function addFlyLines() {
-  const targets = [
-    { name: '北京', lon: 116.4, lat: 39.9 },
-    { name: '上海', lon: 121.5, lat: 31.2 },
-    { name: '广州', lon: 113.3, lat: 23.1 },
-    { name: '成都', lon: 104.1, lat: 30.6 },
-    { name: '乌鲁木齐', lon: 87.6, lat: 43.8 },
-  ]
-  const origins = [
-    { name: '纽约', lon: -74.0, lat: 40.7 },
-    { name: '伦敦', lon: -0.1, lat: 51.5 },
-    { name: '悉尼', lon: 151.2, lat: -33.9 },
-    { name: '莫斯科', lon: 37.6, lat: 55.8 },
-    { name: '迪拜', lon: 55.3, lat: 25.3 },
-    { name: '圣保罗', lon: -46.6, lat: -23.5 },
-    { name: '东京', lon: 139.7, lat: 35.7 },
-    { name: '新加坡', lon: 103.8, lat: 1.4 },
-  ]
-
-  const flyLines = origins.map((o, i) => ({
-    from: { lon: o.lon, lat: o.lat },
-    to: { lon: targets[i % targets.length].lon, lat: targets[i % targets.length].lat },
-  }))
-
-  chart.setData('flyLine', flyLines)
+  chart.setData('flyLine', buildFlyLines())
 }
 
 function highlightChina() {
@@ -109,22 +85,6 @@ function highlightChina() {
       obj.material.needsUpdate = true
     }
   })
-}
-
-function applyEmissiveMap() {
-  new TextureLoader().load(
-    '/textures/earth-night.jpg',
-    (tex) => {
-      tex.colorSpace = 'srgb'
-      chart.scene.traverse((obj) => {
-        if (obj.name === 'earthMesh' && obj.material) {
-          obj.material.emissive = new Color('#ffffff')
-          obj.material.emissiveMap = tex
-          obj.material.needsUpdate = true
-        }
-      })
-    }
-  )
 }
 
 function createStarfield() {

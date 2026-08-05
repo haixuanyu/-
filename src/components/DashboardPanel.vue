@@ -20,12 +20,10 @@
       </div>
       <!-- 仪表盘 -->
       <div class="gauges">
-        <div v-for="g in gaugeMetrics" :key="g.name" ref="gaugeRefs" class="gauge-item"></div>
+        <GaugeChart v-for="g in gaugeMetrics" :key="g.name" :metric="g" />
       </div>
       <!-- 物资柱状图 -->
       <div ref="barRef" class="bar-chart"></div>
-      <!-- 日历热力图 -->
-      <div ref="calendarRef" class="dash-calendar"></div>
     </div>
   </div>
 </template>
@@ -34,14 +32,10 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import { gaugeMetrics, statCards, barData } from '../mock/dashboard.js'
-import { calendarData } from '../mock/calendarHeat.js'
+import GaugeChart from './GaugeChart.vue'
+import { useChart } from '../utils/useChart.js'
 
-const gaugeRefs = ref([])
-const barRef = ref(null)
-const calendarRef = ref(null)
-let gaugeCharts = []
-let barChart = null
-let calendarChart = null
+const { chartRef: barRef, setOption: setBarOption } = useChart()
 
 // Count-up animation
 const animatedValues = ref(statCards.map(() => '0'))
@@ -84,62 +78,6 @@ function startCountUp() {
 
     countUpAnimIds.push(requestAnimationFrame(tick))
   })
-}
-
-function buildGaugeOption(metric) {
-  const val = metric.inverse ? metric.max - metric.value : metric.value
-  return {
-    series: [
-      {
-        type: 'gauge',
-        startAngle: 210,
-        endAngle: -30,
-        min: metric.min,
-        max: metric.max,
-        center: ['50%', '50%'],
-        radius: '65%',
-        axisLine: {
-          lineStyle: {
-            width: 6,
-            color: [
-              [0.3, '#ff5252'],
-              [0.7, '#ffab40'],
-              [1, '#00e676'],
-            ],
-          },
-        },
-        pointer: {
-          length: '55%',
-          width: 3,
-          itemStyle: { color: metric.color },
-        },
-        axisTick: { show: false },
-        splitLine: { show: false },
-        axisLabel: {
-          color: '#a0b8cc',
-          fontSize: 10,
-          fontWeight: 'bold',
-          distance: 16,
-          formatter: (v) => (metric.inverse ? metric.max - v : v),
-        },
-        detail: {
-          valueAnimation: true,
-          formatter: '{value}' + metric.unit,
-          color: '#e0f0ff',
-          fontSize: 14,
-          fontWeight: 'bold',
-          offsetCenter: [0, '70%'],
-        },
-        title: {
-          color: '#a0b8cc',
-          fontSize: 11,
-          fontWeight: 'bold',
-          offsetCenter: [0, '115%'],
-        },
-        data: [{ value: val, name: metric.name }],
-      },
-    ],
-  }
 }
 
 function buildBarOption() {
@@ -202,99 +140,13 @@ function buildBarOption() {
   }
 }
 
-function buildCalendarOption() {
-  const year = new Date().getFullYear()
-  return {
-    tooltip: {
-      backgroundColor: 'rgba(6,12,36,0.85)',
-      borderColor: 'rgba(0,180,255,0.4)',
-      textStyle: { color: '#e0f0ff', fontSize: 11 },
-      formatter: (p) => `${p.data[0]}<br/>风险: <span style="color:#ff5252;font-weight:700">${p.data[1]}</span>`,
-    },
-    visualMap: {
-      min: 0,
-      max: 100,
-      type: 'piecewise',
-      orient: 'horizontal',
-      left: 'center',
-      bottom: 0,
-      textStyle: { color: '#90a4ae', fontSize: 9 },
-      itemWidth: 10,
-      itemHeight: 6,
-      pieces: [
-        { min: 80, color: '#ff1744', label: '极高' },
-        { min: 60, max: 79, color: '#ff5252', label: '高' },
-        { min: 40, max: 59, color: '#ffab40', label: '中' },
-        { min: 20, max: 39, color: '#448aff', label: '低' },
-        { max: 19, color: '#69f0ae', label: '安全' },
-      ],
-    },
-    calendar: {
-      top: 10,
-      left: 20,
-      right: 20,
-      bottom: 40,
-      range: String(year),
-      cellSize: ['auto', 10],
-      yearLabel: { show: false },
-      dayLabel: { color: '#90a4ae', fontSize: 9, nameMap: 'cn' },
-      monthLabel: { color: '#90a4ae', fontSize: 10, nameMap: 'cn' },
-      splitLine: { lineStyle: { color: 'rgba(0,180,255,0.08)', width: 1 } },
-      itemStyle: {
-        borderColor: 'rgba(6,12,36,0.6)',
-        borderWidth: 1.5,
-        borderRadius: 1.5,
-      },
-    },
-    series: [{
-      type: 'heatmap',
-      coordinateSystem: 'calendar',
-      data: calendarData,
-      emphasis: {
-        itemStyle: {
-          shadowBlur: 8,
-          shadowColor: 'rgba(0,229,255,0.5)',
-          borderColor: '#fff',
-          borderWidth: 1,
-        },
-      },
-    }],
-  }
-}
-
 onMounted(() => {
   startCountUp()
-
-  // Render gauge charts (Vue 3 ref array from v-for)
-  gaugeRefs.value.forEach((el, i) => {
-    const c = echarts.init(el)
-    c.setOption(buildGaugeOption(gaugeMetrics[i]))
-    gaugeCharts.push(c)
-  })
-
-  // Render bar chart
-  barChart = echarts.init(barRef.value)
-  barChart.setOption(buildBarOption())
-
-  // Render calendar heatmap
-  calendarChart = echarts.init(calendarRef.value)
-  calendarChart.setOption(buildCalendarOption())
-
-  window.addEventListener('resize', handleResize)
+  setBarOption(buildBarOption())
 })
-
-function handleResize() {
-  gaugeCharts.forEach((c) => c.resize())
-  barChart?.resize()
-  calendarChart?.resize()
-}
 
 onUnmounted(() => {
   countUpAnimIds.forEach(id => cancelAnimationFrame(id))
-  window.removeEventListener('resize', handleResize)
-  gaugeCharts.forEach((c) => c.dispose())
-  barChart?.dispose()
-  calendarChart?.dispose()
 })
 </script>
 
@@ -304,7 +156,7 @@ onUnmounted(() => {
   flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto 1fr;
   gap: 4px;
   padding: 4px 8px 6px;
   overflow: hidden;
@@ -340,6 +192,4 @@ onUnmounted(() => {
   gap: 4px;
 }
 .gauge-item { width: 100%; height: 100%; min-height: 100px; }
-.bar-chart { width: 100%; height: 100%; min-height: 100px; }
-.dash-calendar { grid-column: 1 / -1; width: 100%; height: 120px; min-height: 100px; }
-</style>
+.bar-chart { width: 100%; height: 100%; min-height: 100px; }</style>

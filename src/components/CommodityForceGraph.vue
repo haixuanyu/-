@@ -6,12 +6,13 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
-import * as echarts from 'echarts'
+import { onMounted } from 'vue'
 import { commodityNodes, commodityLinks, commodityCategories } from '../mock/commodity.js'
+import { useChart } from '../utils/useChart.js'
 
-const chartRef = ref(null)
-let chart = null
+const { chartRef, chart, setOption } = useChart()
+
+const NODE_SCALE = 0.55
 
 function buildOption() {
   return {
@@ -36,22 +37,24 @@ function buildOption() {
       layout: 'force',
       roam: true,
       draggable: true,
+      zoom: 0.3,
       categories: commodityCategories,
       nodes: commodityNodes.map(n => ({
         ...n,
+        symbolSize: n.symbolSize * NODE_SCALE,
         itemStyle: { shadowBlur: 12, shadowColor: 'rgba(0,0,0,0.5)' },
       })),
       edges: commodityLinks.map(l => ({
         ...l,
         lineStyle: {
-          color: 'rgba(0,180,255,0.3)',
+          color: 'rgba(0,180,255,0.5)',
           curveness: 0.2,
         },
       })),
       force: {
-        repulsion: 500,
-        gravity: 0.08,
-        edgeLength: [120, 220],
+        repulsion: 800,
+        gravity: 0.04,
+        edgeLength: [150, 300],
         layoutAnimation: true,
       },
       edgeSymbol: ['none', 'none'],
@@ -59,7 +62,7 @@ function buildOption() {
       label: {
         show: true,
         color: '#c0d0e0',
-        fontSize: 11,
+        fontSize: 10,
         position: 'right',
       },
       emphasis: {
@@ -69,22 +72,15 @@ function buildOption() {
         label: { color: '#fff', fontSize: 12 },
       },
       lineStyle: {
-        opacity: 0.5,
-        width: 1.5,
+        opacity: 0.7,
+        width: 2.5,
       },
     }],
   }
 }
 
 onMounted(() => {
-  chart = echarts.init(chartRef.value)
-  chart.setOption(buildOption())
-  window.addEventListener('resize', () => chart?.resize())
-})
-
-onUnmounted(() => {
-  chart?.dispose()
-  chart = null
+  setOption(buildOption())
 })
 </script>
 

@@ -13,6 +13,21 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api\/geojson/, ''),
         headers: { Host: 'geo.datav.aliyun.com' },
       },
+      '/api/briefing': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+      },
     },
-  }
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          echarts: ['echarts'],
+          three: ['three'],
+          'earth-flyline': ['earth-flyline'],
+        },
+      },
+    },
+  },
 })

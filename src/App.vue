@@ -17,18 +17,15 @@
     </header>
 
     <div class="main-stage">
-      <!-- 左侧面板 -->
       <div class="side-panels left-panels" :class="{ hide: showDetail }">
         <EnergyPriceChart class="panel-slot" />
         <WorldMap2D class="panel-slot" />
         <CommodityForceGraph class="panel-slot" />
       </div>
 
-      <!-- 地球背景层 -->
       <div class="globe-area" :class="{ 'globe-left': showDetail }">
         <MapChart ref="globeMapRef" />
       </div>
-      <!-- 占位 —— 保持 flex 布局空间 -->
       <div class="globe-spacer">
         <div class="mode-toggle">
           <button :class="['toggle-btn', { active: globeMode === 'world' }]" @click="setGlobeMode('world')">世界</button>
@@ -36,9 +33,7 @@
         </div>
       </div>
 
-      <!-- 右侧面板 -->
       <div class="side-panels right-panels" :class="{ hide: showDetail }">
-        <!-- 数据简报切换 —— 左凸选项卡 -->
         <div class="briefing-toggle-tab">
           <button class="bt-btn" @click="toggleDetail">
             {{ showDetail ? '← 返回' : '数据简报' }}
@@ -55,13 +50,11 @@
         </div>
       </div>
 
-      <!-- 数据简报区 -->
       <div class="detail-tables" :class="{ show: showDetail }">
         <button class="detail-back-btn" @click="toggleDetail">返回仪表盘</button>
         <BriefingStream :active="showDetail" />
       </div>
     </div>
-
   </div>
 </template>
 
@@ -94,7 +87,6 @@ function setGlobeMode(mode) {
 async function toggleDetail() {
   showDetail.value = !showDetail.value
   await nextTick()
-  // 等 CSS 过渡完成（width 0.5s）后再触发 resize，否则 ECharts 容器宽度为 0 无法正确渲染
   setTimeout(() => window.dispatchEvent(new Event('resize')), 550)
 }
 
@@ -107,17 +99,19 @@ function updateTime() {
 let timer
 let starAnimId = null
 let stars = []
+let starResizeHandler = null
 
 function initStars() {
   const canvas = starsCanvas.value
   if (!canvas) return
   const ctx = canvas.getContext('2d')
 
-  const resize = () => {
+  function resize() {
     canvas.width = window.innerWidth
     canvas.height = window.innerHeight
   }
   resize()
+  starResizeHandler = resize
   window.addEventListener('resize', resize)
 
   stars = Array.from({ length: 100 }, () => ({
@@ -154,6 +148,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearInterval(timer)
   if (starAnimId) cancelAnimationFrame(starAnimId)
+  if (starResizeHandler) window.removeEventListener('resize', starResizeHandler)
 })
 </script>
 
@@ -176,7 +171,6 @@ onUnmounted(() => {
   z-index: 1;
 }
 
-/* ===== Header ===== */
 .header {
   height: 56px;
   min-height: 56px;
@@ -274,7 +268,6 @@ onUnmounted(() => {
 }
 .status-sep { color: rgba(255, 255, 255, 0.15); margin: 0 2px; }
 
-/* ===== Main Stage ===== */
 .main-stage {
   flex: 1;
   position: relative;
@@ -304,7 +297,6 @@ onUnmounted(() => {
 
 .flying-panel { will-change: transform; }
 
-/* 地球 — 固定全屏作为背景层 */
 .globe-area {
   position: fixed;
   top: 0;
@@ -324,7 +316,6 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* 世界/中国切换 */
 .mode-toggle {
   position: absolute;
   top: 6px;
@@ -362,7 +353,6 @@ onUnmounted(() => {
   border-left: 1px solid rgba(0, 180, 255, 0.12);
 }
 
-/* 详情表格区 */
 .detail-tables {
   width: 0;
   overflow: hidden;
@@ -412,7 +402,6 @@ onUnmounted(() => {
   margin: 6px;
 }
 
-/* 数据简报 —— 左凸选项卡 */
 .right-panels {
   position: relative;
 }
@@ -445,5 +434,4 @@ onUnmounted(() => {
   background: rgba(0, 180, 255, 0.1);
   text-shadow: 0 0 8px rgba(0, 229, 255, 0.5);
 }
-
 </style>

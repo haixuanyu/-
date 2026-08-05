@@ -3,3 +3,10 @@ dist/
 .DS_Store
 *.local
 .claude/
+.env
+__pycache__/
+*.pyc
+server/
+doc/
+material-map-2/
+=2.19.0

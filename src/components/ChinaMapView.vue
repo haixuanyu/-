@@ -10,7 +10,7 @@
         >{{ level.name }}</span>
       </template>
       <span v-if="drillStack.length > 1" class="back-btn" @click="goBack">返回</span>
-      <span v-if="drillStack.length < 3" class="debug-info"></span>
+      <span v-if="drillStack.length < 3" class="debug-info"> </span>
     </div>
     <div v-if="loading" class="loading-overlay">
       <span class="loading-spinner"></span>
@@ -41,7 +41,6 @@ let currentGeo = null
 let nameToFeature = new Map()
 let regionPolys = []
 let scatterMarkers = []
-let textLabels = []
 let infoWin = null
 let useAmap = false
 
@@ -119,11 +118,6 @@ function clearScatterMarkers() {
   scatterMarkers = []
 }
 
-function clearTextLabels() {
-  textLabels.forEach(t => t.setMap(null))
-  textLabels = []
-}
-
 function closeInfoWin() {
   if (infoWin) {
     infoWin.close()
@@ -134,7 +128,6 @@ function closeInfoWin() {
 function clearAllOverlays() {
   clearRegionPolys()
   clearScatterMarkers()
-  clearTextLabels()
   closeInfoWin()
 }
 
@@ -212,11 +205,11 @@ function buildDisasterMarkers(bbox) {
     })
 
     const infoHtml = `<div style="font-weight:700;color:#ff5252;margin-bottom:4px">${d.name}</div>
-      <table style="font-size:11px;line-height:1.8">
-        <tr><td style="color:#90a4ae;padding-right:8px">类型</td><td style="color:#ffab40">${d.type}</td></tr>
-        <tr><td style="color:#90a4ae">等级</td><td style="color:#ff5252">${d.level}</td></tr>
-        <tr><td style="color:#90a4ae">时间</td><td style="color:#e0f0ff">${d.time}</td></tr>
-        <tr><td style="color:#90a4ae">震级/量级</td><td>${d.value[2]}级</td></tr>
+      <table style="font-size:10px;line-height:1.8">
+        <tr><td style="color:#78909c;padding-right:8px">类型</td><td style="color:#ffab40">${d.type}</td></tr>
+        <tr><td style="color:#78909c">等级</td><td style="color:#ff5252">${d.level}</td></tr>
+        <tr><td style="color:#78909c">时间</td><td>${d.time}</td></tr>
+        <tr><td style="color:#78909c">震级/量级</td><td>${d.value[2]}级</td></tr>
       </table>`
 
     marker.on('mouseover', () => {
@@ -232,23 +225,6 @@ function buildDisasterMarkers(bbox) {
 
     marker.setMap(amap)
     scatterMarkers.push(marker)
-
-    const label = new window.AMap.Text({
-      position: [d.value[0], d.value[1]],
-      text: d.name,
-      offset: new window.AMap.Pixel(0, size / 2 + 10),
-      style: {
-        'background': 'transparent',
-        'border': 'none',
-        'color': color,
-        'font-size': '11px',
-        'text-shadow': `0 0 4px ${color}`,
-        'white-space': 'nowrap',
-      },
-      zIndex: 8,
-    })
-    label.setMap(amap)
-    textLabels.push(label)
   })
 }
 
@@ -269,10 +245,10 @@ function buildSupplyMarkers(bbox) {
     })
 
     const infoHtml = `<div style="font-weight:700;color:#00e676;margin-bottom:4px">${d.name}</div>
-      <table style="font-size:11px;line-height:1.8">
-        <tr><td style="color:#90a4ae;padding-right:8px">类别</td><td style="color:#00e5ff">${d.category}</td></tr>
-        <tr><td style="color:#90a4ae">库存状态</td><td style="color:#69f0ae">${d.status}</td></tr>
-        <tr><td style="color:#90a4ae">库存量</td><td style="color:#e0f0ff">${d.value[2]}吨</td></tr>
+      <table style="font-size:10px;line-height:1.8">
+        <tr><td style="color:#78909c;padding-right:8px">类别</td><td style="color:#00e5ff">${d.category}</td></tr>
+        <tr><td style="color:#78909c">库存状态</td><td style="color:#69f0ae">${d.status}</td></tr>
+        <tr><td style="color:#78909c">库存量</td><td>${d.value[2]}吨</td></tr>
       </table>`
 
     marker.on('mouseover', () => {
@@ -288,32 +264,15 @@ function buildSupplyMarkers(bbox) {
 
     marker.setMap(amap)
     scatterMarkers.push(marker)
-
-    const label = new window.AMap.Text({
-      position: [d.value[0], d.value[1]],
-      text: d.name,
-      offset: new window.AMap.Pixel(0, size / 2 + 10),
-      style: {
-        'background': 'transparent',
-        'border': 'none',
-        'color': '#00e676',
-        'font-size': '11px',
-        'text-shadow': '0 0 4px #00e676',
-        'white-space': 'nowrap',
-      },
-      zIndex: 8,
-    })
-    label.setMap(amap)
-    textLabels.push(label)
   })
 }
 
 function openInfoWin(pos, content) {
   closeInfoWin()
   infoWin = new window.AMap.InfoWindow({
-    content: `<div style="background:rgba(6,12,36,0.85);border:1px solid rgba(0,180,255,0.4);border-radius:4px;padding:8px 12px;color:#e0f0ff;font-size:12px;min-width:120px">${content}</div>`,
+    content: `<div style="background:rgba(6,12,36,0.85);border:1px solid rgba(0,180,255,0.4);border-radius:4px;padding:8px 12px;color:#d0e8ff;font-size:11px;min-width:120px">${content}</div>`,
     offset: new window.AMap.Pixel(0, -15),
-    isCustom: true,
+    isCustom: false,
   })
   infoWin.open(amap, pos)
 }
@@ -378,7 +337,7 @@ function buildEChartsScatterSeries() {
       },
       label: {
         show: true, formatter: '{b}', position: 'right',
-        color: '#c0d0e0', fontSize: 10,
+        color: '#b0bec5', fontSize: 9,
       },
     },
     {
@@ -402,7 +361,7 @@ function buildEChartsScatterSeries() {
       },
       label: {
         show: true, formatter: '{b}', position: 'bottom',
-        color: '#69f0ae', fontSize: 10,
+        color: '#69f0ae', fontSize: 8,
       },
     },
   ]
@@ -413,25 +372,25 @@ function buildEChartsTooltip() {
     trigger: 'item',
     backgroundColor: 'rgba(6,12,36,0.85)',
     borderColor: 'rgba(0,180,255,0.4)',
-    textStyle: { color: '#e0f0ff', fontSize: 12 },
+    textStyle: { color: '#d0e8ff', fontSize: 11 },
     formatter: (p) => {
       if (p.seriesName === '灾害事件') {
         const d = p.data
         return `<div style="font-weight:700;color:#ff5252;margin-bottom:4px">${d.name}</div>
-          <table style="font-size:11px;line-height:1.8">
-            <tr><td style="color:#90a4ae;padding-right:8px">类型</td><td style="color:#ffab40">${d.type}</td></tr>
-            <tr><td style="color:#90a4ae">等级</td><td style="color:#ff5252">${d.level}</td></tr>
-            <tr><td style="color:#90a4ae">时间</td><td style="color:#e0f0ff">${d.time}</td></tr>
-            <tr><td style="color:#90a4ae">震级/量级</td><td>${d.value[2]}级</td></tr>
+          <table style="font-size:10px;line-height:1.8">
+            <tr><td style="color:#78909c;padding-right:8px">类型</td><td style="color:#ffab40">${d.type}</td></tr>
+            <tr><td style="color:#78909c">等级</td><td style="color:#ff5252">${d.level}</td></tr>
+            <tr><td style="color:#78909c">时间</td><td>${d.time}</td></tr>
+            <tr><td style="color:#78909c">震级/量级</td><td>${d.value[2]}级</td></tr>
           </table>`
       }
       if (p.seriesName === '物资储备库') {
         const d = p.data
         return `<div style="font-weight:700;color:#00e676;margin-bottom:4px">${d.name}</div>
-          <table style="font-size:11px;line-height:1.8">
-            <tr><td style="color:#90a4ae;padding-right:8px">类别</td><td style="color:#00e5ff">${d.category}</td></tr>
-            <tr><td style="color:#90a4ae">库存状态</td><td style="color:#69f0ae">${d.status}</td></tr>
-            <tr><td style="color:#90a4ae">库存量</td><td style="color:#e0f0ff">${d.value[2]}吨</td></tr>
+          <table style="font-size:10px;line-height:1.8">
+            <tr><td style="color:#78909c;padding-right:8px">类别</td><td style="color:#00e5ff">${d.category}</td></tr>
+            <tr><td style="color:#78909c">库存状态</td><td style="color:#69f0ae">${d.status}</td></tr>
+            <tr><td style="color:#78909c">库存量</td><td>${d.value[2]}吨</td></tr>
           </table>`
       }
       return p.name
@@ -606,10 +565,10 @@ onUnmounted(() => {
   border: 1px solid rgba(0, 180, 255, 0.15);
   border-radius: 4px;
   padding: 4px 10px;
-  font-size: 13px;
+  font-size: 12px;
 }
 .breadcrumb-item {
-  color: #90a4ae;
+  color: #78909c;
   white-space: nowrap;
 }
 .breadcrumb-item.clickable {

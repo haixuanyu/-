@@ -6,21 +6,15 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { onMounted } from 'vue'
 import * as echarts from 'echarts'
 import { disasterEvents, supplyPoints } from '../mock/disaster.js'
 import chinaGeo from '../mock/china.json'
+import { useChart } from '../utils/useChart.js'
+import { DISASTER_COLORS, disasterTooltipHTML, supplyTooltipHTML } from '../constants/mapData.js'
 
-const chartRef = ref(null)
-let chart = null
 
-const DISASTER_COLORS = {
-  '地震': '#ff5252',
-  '洪水': '#448aff',
-  '台风': '#ffab40',
-  '滑坡': '#e040fb',
-  '泥石流': '#795548',
-}
+const { chartRef, setOption } = useChart()
 
 function buildOption(geo) {
   echarts.registerMap('china', geo)
@@ -31,25 +25,9 @@ function buildOption(geo) {
       borderColor: 'rgba(0,180,255,0.4)',
       textStyle: { color: '#e0f0ff', fontSize: 12 },
       formatter: (p) => {
-        if (p.seriesName === '灾害事件') {
-          const d = p.data
-          return `<div style="font-weight:700;color:#ff5252;margin-bottom:4px">${d.name}</div>
-            <table style="font-size:11px;line-height:1.8">
-              <tr><td style="color:#90a4ae;padding-right:8px">类型</td><td style="color:#ffab40">${d.type}</td></tr>
-              <tr><td style="color:#90a4ae">等级</td><td style="color:#ff5252">${d.level}</td></tr>
-              <tr><td style="color:#90a4ae">时间</td><td style="color:#e0f0ff">${d.time}</td></tr>
-              <tr><td style="color:#90a4ae">震级/量级</td><td>${d.value[2]}级</td></tr>
-            </table>`
-        }
-        if (p.seriesName === '物资储备库') {
-          const d = p.data
-          return `<div style="font-weight:700;color:#00e676;margin-bottom:4px">${d.name}</div>
-            <table style="font-size:11px;line-height:1.8">
-              <tr><td style="color:#90a4ae;padding-right:8px">类别</td><td style="color:#00e5ff">${d.category}</td></tr>
-              <tr><td style="color:#90a4ae">库存状态</td><td style="color:#69f0ae">${d.status}</td></tr>
-              <tr><td style="color:#90a4ae">库存量</td><td style="color:#e0f0ff">${d.value[2]}吨</td></tr>
-            </table>`
-        }
+        const d = p.data
+        if (p.seriesName === '灾害事件') return disasterTooltipHTML(d)
+        if (p.seriesName === '物资储备库') return supplyTooltipHTML(d)
         return p.name
       },
     },
@@ -131,13 +109,7 @@ function buildOption(geo) {
 }
 
 onMounted(() => {
-  chart = echarts.init(chartRef.value)
-  chart.setOption(buildOption(chinaGeo))
-  window.addEventListener('resize', () => chart?.resize())
-})
-
-onUnmounted(() => {
-  chart?.dispose()
+  setOption(buildOption(chinaGeo))
 })
 </script>
 

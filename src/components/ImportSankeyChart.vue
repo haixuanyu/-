@@ -6,12 +6,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
-import * as echarts from 'echarts'
+import { onMounted } from 'vue'
 import { sankeyData } from '../mock/importSankey.js'
+import { useChart } from '../utils/useChart.js'
 
-const chartRef = ref(null)
-let chart = null
+const { chartRef, setOption } = useChart()
 
 const depthColors = [
   '#40c4ff', // 来源国
@@ -75,14 +74,7 @@ function buildOption() {
 }
 
 onMounted(() => {
-  chart = echarts.init(chartRef.value)
-  chart.setOption(buildOption())
-  window.addEventListener('resize', () => chart?.resize())
-})
-
-onUnmounted(() => {
-  chart?.dispose()
-  chart = null
+  setOption(buildOption())
 })
 </script>
 

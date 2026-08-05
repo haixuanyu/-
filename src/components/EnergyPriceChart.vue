@@ -6,12 +6,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { onMounted } from 'vue'
 import * as echarts from 'echarts'
 import { crudeOil } from '../mock/energyPrice.js'
+import { useChart } from '../utils/useChart.js'
 
-const chartRef = ref(null)
-let chart = null
+const { chartRef, setOption } = useChart()
 
 function buildOption(data) {
   return {
@@ -92,13 +92,7 @@ function buildOption(data) {
 }
 
 onMounted(() => {
-  chart = echarts.init(chartRef.value)
-  chart.setOption(buildOption(crudeOil))
-  window.addEventListener('resize', () => chart?.resize())
-})
-
-onUnmounted(() => {
-  chart?.dispose()
+  setOption(buildOption(crudeOil))
 })
 </script>
 
