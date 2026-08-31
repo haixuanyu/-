@@ -5,16 +5,25 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:server": "python server/main.py",
-    "dev:all": "python server/main.py & vite",
+    "dev:server": "node scripts/dev_server.mjs",
+    "dev:all": "node scripts/dev_all.mjs",
     "build": "vite build",
+    "test": "node --test tests/*.test.mjs",
+    "test:python": "node scripts/run_python_tests.mjs",
+    "audit:charts": "node scripts/chart_contract_audit.mjs",
+    "audit:maps": "node scripts/run_python.mjs scripts/audit_map_coverage.py",
+    "check": "node scripts/check.mjs",
+    "demo:preflight": "node scripts/demo_preflight.mjs",
+    "demo:preflight:static": "node scripts/demo_preflight.mjs --static",
     "preview": "vite preview"
   },
   "dependencies": {
-    "earth-flyline": "^1.6.9",
+    "cesium": "^1.144.0",
     "echarts": "^5.5.0",
     "topojson-client": "^3.1.0",
-    "vue": "^3.4.0"
+    "vite-plugin-static-copy": "^2.3.2",
+    "vue": "^3.4.0",
+    "world-atlas": "^2.0.2"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.0",
