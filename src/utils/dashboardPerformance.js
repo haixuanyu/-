@@ -12,6 +12,7 @@ const audit = {
   chartLongTasks: [],
 }
 const activeBatches = new Map()
+const pendingInteractions = new Map()
 
 export const DASHBOARD_PERFORMANCE_BUDGETS = Object.freeze({
   warmRequestP95Ms: 500,
@@ -85,11 +86,14 @@ exposeAudit()
 export function beginDashboardBatchAudit(key, expectedIds, { cacheHit = false } = {}) {
   if (!auditEnabled) return
   const startedAt = now()
+  const interactionStartedAt = pendingInteractions.get(key) ?? null
+  pendingInteractions.delete(key)
   const batch = {
     key,
     expectedIds: [...new Set(expectedIds || [])],
     renderedIds: [],
     cacheHit,
+    interactionStartedAt,
     startedAt,
     dataReadyAt: null,
     firstChartAt: null,
@@ -98,11 +102,24 @@ export function beginDashboardBatchAudit(key, expectedIds, { cacheHit = false } 
     firstChartMs: null,
     firstChartAfterDataMs: null,
     allChartsMs: null,
+    interactionToFirstChartMs: null,
+    interactionToAllChartsMs: null,
   }
   activeBatches.set(key, batch)
   audit.batches.push(batch)
   cap(audit.batches)
   exposeAudit()
+}
+
+/** Mark the instant a user selection changes, before the latest-only debounce. */
+export function markDashboardSelectionStarted(key) {
+  if (!auditEnabled) return
+  const normalizedKey = String(key || '')
+  if (!normalizedKey) return
+  pendingInteractions.set(normalizedKey, now())
+  while (pendingInteractions.size > AUDIT_LIMIT) {
+    pendingInteractions.delete(pendingInteractions.keys().next().value)
+  }
 }
 
 export function markDashboardDataReady(key) {
@@ -137,10 +154,16 @@ export function markDashboardChartRendered(key, chartId, renderMs = null, detail
     if (batch.dataReadyAt != null) {
       batch.firstChartAfterDataMs = Number((completedAt - batch.dataReadyAt).toFixed(2))
     }
+    if (batch.interactionStartedAt != null) {
+      batch.interactionToFirstChartMs = Number((completedAt - batch.interactionStartedAt).toFixed(2))
+    }
   }
   if (batch.expectedIds.every(id => batch.renderedIds.includes(id))) {
     batch.allChartsAt = completedAt
     batch.allChartsMs = Number((completedAt - batch.startedAt).toFixed(2))
+    if (batch.interactionStartedAt != null) {
+      batch.interactionToAllChartsMs = Number((completedAt - batch.interactionStartedAt).toFixed(2))
+    }
     activeBatches.delete(key)
   }
   exposeAudit()
@@ -226,6 +249,8 @@ export function summarizeDashboardPerformance(snapshot = getDashboardChartAudit(
       ].includes(String(item.cache))).map(item => item.totalMs)),
       firstChartAfterDataMs: percentile(batches.map(item => item.firstChartAfterDataMs)),
       allChartsMs: finalSelectionCompletionMs,
+      interactionToFirstChartMs: percentile(batches.map(item => item.interactionToFirstChartMs)),
+      interactionToAllChartsMs: percentile(batches.map(item => item.interactionToAllChartsMs)),
     },
     maxLongTaskMs: longTasks.length ? Number(Math.max(...longTasks.map(item => Number(item.duration) || 0)).toFixed(2)) : null,
   }

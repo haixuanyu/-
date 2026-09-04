@@ -1,11 +1,14 @@
 export const REPORT_SOURCES = Object.freeze([
-  { id: 'eia', label: 'EIA 能源市场', description: '原油与天然气价格 · EIA 入库数据', analysisSections: [{ key: 'wti_analysis', label: '原油走势' }, { key: 'henry_hub_analysis', label: '天然气走势' }] },
-  { id: 'gdacs', label: 'GDACS 灾害事件', description: '全球灾害预警 · GDACS 入库事件', analysisSections: [{ key: 'situation_assessment', label: '灾害态势评估' }] },
-  { id: 'fao', label: 'FAO 食品价格', description: '食品价格指数 · FAO 月度数据', analysisSections: [{ key: 'food_price_analysis', label: '食品价格走势' }] },
-  { id: 'openmeteo', label: 'Open-Meteo 天气海况', description: '陆地天气与海洋预报 · 入库快照', analysisSections: [{ key: 'land_weather_assessment', label: '陆地天气评估' }, { key: 'marine_weather_assessment', label: '海洋天气评估' }] },
-  { id: 'epu', label: 'EPU 经济政策不确定性', description: '全球与国家指数 · EPU 月度数据', analysisSections: [{ key: 'global_assessment', label: '全球不确定性评估' }, { key: 'country_comparison', label: '国家比较' }] },
-  { id: 'shipping', label: 'SCFI / CCFI 航运指数', description: '集装箱运价指数 · GreenPacific 周度数据', analysisSections: [{ key: 'freight_market_assessment', label: '航运市场评估' }, { key: 'index_divergence_assessment', label: '指数差异评估' }] },
-  { id: 'gscpi', label: 'GSCPI 全球供应链压力', description: '全球供应链压力 Z-score · 纽约联储月度数据', analysisSections: [{ key: 'pressure_assessment', label: '供应链压力评估' }, { key: 'trend_assessment', label: '压力趋势评估' }] },
+  { id: 'eia', icon: 'energy', label: 'EIA 能源市场', description: '原油与天然气价格 · EIA 入库数据', analysisSections: [{ key: 'wti_analysis', label: '原油走势' }, { key: 'henry_hub_analysis', label: '天然气走势' }] },
+  { id: 'gdacs', icon: 'alert', label: 'GDACS 灾害事件', description: '全球灾害预警 · GDACS 入库事件', analysisSections: [{ key: 'situation_assessment', label: '灾害态势评估' }] },
+  { id: 'fao', icon: 'agriculture', label: 'FAO 食品价格', description: '食品价格指数 · FAO 月度数据', analysisSections: [{ key: 'food_price_analysis', label: '食品价格走势' }] },
+  { id: 'openmeteo', icon: 'weather', label: 'Open-Meteo 天气海况', description: '陆地天气与海洋预报 · 入库快照', analysisSections: [{ key: 'land_weather_assessment', label: '陆地天气评估' }, { key: 'marine_weather_assessment', label: '海洋天气评估' }] },
+  { id: 'epu', icon: 'economy', label: 'EPU 经济政策不确定性', description: '全球与国家指数 · EPU 月度数据', analysisSections: [{ key: 'global_assessment', label: '全球不确定性评估' }, { key: 'country_comparison', label: '国家比较' }] },
+  { id: 'shipping', icon: 'shipping', label: 'SCFI / CCFI 航运指数', description: '集装箱运价指数 · GreenPacific 周度数据', analysisSections: [{ key: 'freight_market_assessment', label: '航运市场评估' }, { key: 'index_divergence_assessment', label: '指数差异评估' }] },
+  { id: 'gscpi', icon: 'supply-chain', label: 'GSCPI 全球供应链压力', description: '全球供应链压力 Z-score · 纽约联储月度数据', analysisSections: [{ key: 'pressure_assessment', label: '供应链压力评估' }, { key: 'trend_assessment', label: '压力趋势评估' }] },
+  { id: 'worldbank', icon: 'commodity', label: 'World Bank 商品价格', description: '商品价格序列 · World Bank 入库数据', analysisSections: [{ key: 'commodity_market_assessment', label: '商品市场评估' }, { key: 'cross_commodity_assessment', label: '商品间观察' }] },
+  { id: 'bdi', icon: 'bulk', label: 'BDI 干散货运价', description: '波罗的海干散货指数 · 工作日日度数据', analysisSections: [{ key: 'dry_bulk_market_assessment', label: '干散货市场评估' }, { key: 'trend_assessment', label: '指数趋势评估' }] },
+  { id: 'comtrade', icon: 'trade', label: 'UN Comtrade 国际贸易', description: '贸易金额与国家、商品结构 · 入库数据', analysisSections: [{ key: 'trade_momentum_assessment', label: '贸易动能评估' }, { key: 'country_commodity_assessment', label: '国家与商品结构' }] },
 ])
 
 const sourceById = new Map(REPORT_SOURCES.map((source) => [source.id, source]))

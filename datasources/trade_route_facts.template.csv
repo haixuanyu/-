@@ -1,0 +1,2 @@
+period,flow,hs_code,commodity,partner_code,port_code,port_name,quantity,quantity_unit,trade_value,value_unit,source_row_id,source_url,evidence_id
+2021-10,imports,1005,corn,840,CNNHN,Wuhan,11800,metric_ton,12000000,USD,example-001,https://online.customs.gov.cn/ocportal/mySearch/,customs-export-001

@@ -10,7 +10,7 @@
       </div>
 
       <div class="sidebar-section-label">功能分类</div>
-      <nav class="category-nav" aria-label="图表功能分类">
+      <nav class="category-nav" aria-label="工作台功能分类">
         <button
           v-for="group in categoryGroups"
           :key="group.id"
@@ -23,7 +23,7 @@
         >
           <span class="category-icon">{{ group.icon }}</span>
           <span>{{ group.label }}</span>
-          <em>{{ group.charts.length }}</em>
+          <em>{{ group.id === 'news' ? 'LIVE' : group.mapLayerId ? 'LAYER' : group.id === 'mineral' ? 'FIXED' : group.charts.length }}</em>
         </button>
       </nav>
 
@@ -36,7 +36,7 @@
       </button>
       <div class="sidebar-footer">
         <span class="live-dot" :class="`live-dot-${workspaceStatusTone}`"></span>
-        <span>数据链路：{{ workspaceDataLabel }}</span>
+        <span>{{ activeCategory === 'news' ? '资讯链路' : '数据链路' }}：{{ workspaceDataLabel }}</span>
       </div>
     </aside>
 
@@ -53,13 +53,13 @@
 
       <div class="workspace-status" :class="`workspace-status-${workspaceStatusTone}`" role="status" aria-live="polite">
         <span class="workspace-status-dot" aria-hidden="true"></span>
-        <strong>数据链路：{{ workspaceDataLabel }}</strong>
+        <strong>{{ activeCategory === 'news' ? '资讯链路' : '数据链路' }}：{{ workspaceDataLabel }}</strong>
         <span>{{ workspaceStatusDetail }}</span>
       </div>
 
-      <section class="filter-toolbar">
+      <section v-if="!['news', 'mineral'].includes(activeCategory)" class="filter-toolbar">
         <div class="filter-group time-filter">
-          <span class="filter-label">TIME</span>
+          <span class="filter-label">时间</span>
           <div class="period-switch time-switch" role="group" aria-label="选择年份">
             <button
               v-for="item in timeOptions"
@@ -73,15 +73,8 @@
           </div>
         </div>
         <div class="filter-separator"></div>
-        <div class="filter-group">
-          <span class="filter-label">PERIOD</span>
-          <div class="period-switch" role="group" aria-label="统计周期">
-            <button v-for="item in periods" :key="item.value" type="button" :class="{ active: filters.period === item.value }" @click="selectPeriod(item.value)">{{ item.label }}</button>
-          </div>
-        </div>
-        <div class="filter-separator"></div>
         <div class="filter-group product-filter">
-          <span class="filter-label">PRODUCT TYPE</span>
+          <span class="filter-label">产品类型</span>
           <select :value="filters.commodity" aria-label="选择物品" @change="selectCommodity($event.target.value)">
             <option v-for="item in commodityOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
           </select>
@@ -89,7 +82,7 @@
         <div class="filter-context">
           <span class="context-dot"></span>
           <strong>{{ selectedCommodity.label }}</strong>
-          <span>{{ selectedTime.label }} · {{ periodLabel }}</span>
+          <span>{{ selectedTime.label }}</span>
         </div>
       </section>
 
@@ -101,7 +94,7 @@
         <div class="workspace-view-label"><span class="view-pulse"></span>{{ visualLayout.label }}</div>
       </section>
 
-      <section class="metric-strip" aria-label="核心指标摘要">
+      <section v-if="!['mineral', 'news'].includes(activeCategory) && !isMapLayerCategory" class="metric-strip" aria-label="核心指标摘要">
         <article v-for="metric in metricCards" :key="metric.label" class="metric-card" :class="`metric-${metric.tone}`">
           <div class="metric-card-top"><span>{{ metric.label }}</span><b>{{ metric.icon }}</b></div>
           <strong>{{ metric.value }}</strong>
@@ -109,7 +102,32 @@
         </article>
       </section>
 
-      <div class="analysis-grid" :class="`mode-${visualLayout.mode}`">
+      <div v-if="activeCategory === 'news'" class="news-center-panel-host">
+        <NewsFeedDrawer
+          :open="true"
+          :embedded="true"
+          :items="newsItems"
+          :loading="newsLoading"
+          :days="newsDays"
+          :status="newsStatus"
+          :warnings="newsWarnings"
+          :provider-runs="newsProviderRuns"
+          :article-count="newsArticleCount"
+          :cluster-count="newsClusterCount"
+          :located-count="newsLocatedCount"
+          :word-cloud="newsWordCloud"
+          @configure="newsSourceDrawerOpen = true"
+          @refresh="refreshNews"
+          @select="openNewsArticle"
+        />
+      </div>
+      <div v-else-if="isMapLayerCategory" class="map-layer-panel-host">
+        <MapLayerWorkbench :active="isMapLayerCategory" :layer-id="activeGroup.mapLayerId" />
+      </div>
+      <div v-else-if="activeCategory === 'mineral'" class="mineral-panel-host">
+        <MineralDataPanel />
+      </div>
+      <div v-else class="analysis-grid" :class="`mode-${visualLayout.mode}`">
         <section
           v-for="item in visualLayout.charts"
           :key="`workspace-chart-${item.id}`"
@@ -118,91 +136,92 @@
         >
           <DashboardChartSlot
             :chart-id="item.id"
-            :request-ids="activeRequestIds"
+            :request-ids="dashboardSnapshotChartIds"
             :show-id="false"
             @open-detail="emit('open-chart-detail', $event)"
           />
         </section>
       </div>
+      <NewsSourceDrawer :open="newsSourceDrawerOpen" @close="newsSourceDrawerOpen = false" />
     </main>
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import DashboardChartSlot from './DashboardChartSlot.vue'
+import MineralDataPanel from './MineralDataPanel.vue'
+import MapLayerWorkbench from './MapLayerWorkbench.vue'
+import NewsFeedDrawer from './NewsFeedDrawer.vue'
+import NewsSourceDrawer from './NewsSourceDrawer.vue'
 import { useDashboardFilters } from '../state/dashboardFilters.js'
-import { cancelDashboardPrefetches, dashboardChartState, getDashboardChartPayload, scheduleDashboardPrefetch } from '../state/dashboardChartData.js'
-import { dashboardRequestKey } from '../api/dashboardApi.js'
+import { dashboardSnapshotChartIds } from '../state/dashboardLayout.js'
+import { cancelDashboardPrefetches, dashboardChartState, getDashboardChartPayload } from '../state/dashboardChartData.js'
+import { dashboardBundleRequestKey } from '../api/dashboardApi.js'
 import { useDashboardChartBatch } from '../composables/useDashboardChartBatch.js'
+import { clearMapLayerCache, fetchMapLayer, requestNewsRefresh } from '../map/mapApi.js'
+import { useNewsSources } from '../state/newsSources.js'
 
 const emit = defineEmits(['back-to-screen', 'open-config', 'open-briefing', 'export-data', 'open-chart-detail'])
-const { filters, timeOptions, selectedTime, selectedCommodity, commodityOptions, setTime: setFilterTime, setCommodity: setFilterCommodity, setPeriod: setFilterPeriod } = useDashboardFilters()
-
-const periods = [
-  { label: '月度', value: 'month' },
-  { label: '季度', value: 'quarter' },
-  { label: '年度', value: 'year' },
-]
+const { filters, timeOptions, selectedTime, selectedCommodity, commodityOptions, setTime: setFilterTime, setCommodity: setFilterCommodity } = useDashboardFilters()
 const activeCategory = ref('overview')
 const lastUpdate = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date())
+const newsItems = ref([])
+const newsMeta = ref({ status: 'empty', warnings: [], providerRuns: [], wordCloud: { status: 'empty', documentCount: 0, terms: [] } })
+const newsLoading = ref(false)
+const newsSourceDrawerOpen = ref(false)
+let newsRequestSequence = 0
+const {
+  newsDays,
+  enabledProviderIds: newsProviderIds,
+  enabledFeeds: newsFeeds,
+  paidTrigger: newsPaidTrigger,
+  configSignature: newsSourceConfigSignature,
+} = useNewsSources()
 
 const categoryGroups = [
   { id: 'overview', label: '综合监测', icon: '⌂', description: '快速掌握价格、变化、异常、供需与综合风险', charts: ['C01', 'C02', 'C04', 'C06', 'C11', 'C12'] },
   { id: 'trade', label: '贸易分析', icon: '⇄', description: '分析进出口、贸易流向、来源结构与外部联动', charts: ['C05', 'C06', 'C13', 'C07', 'C09', 'C10'] },
   { id: 'risk', label: '风险决策', icon: '◌', description: '识别历史偏离、价格传导、气象影响与供需压力', charts: ['C14', 'C15', 'C16', 'C17', 'C18', 'C11'] },
+  { id: 'map-trade-route', label: '贸易航线', icon: '⇄', description: '查看来源、目的地、贸易金额和实物数量的空间流向', charts: [], mapLayerId: 'trade-route' },
+  { id: 'map-risk', label: '灾害风险', icon: '◌', description: '查看 GDACS 灾害事件、风险等级和告警分数', charts: [], mapLayerId: 'risk' },
+  { id: 'map-mineral-location', label: '矿产地点', icon: '◇', description: '查看来源可追溯的矿山和矿区地点', charts: [], mapLayerId: 'mineral-location' },
+  { id: 'map-port-location', label: '港口地点', icon: '⚓', description: '查看来源可追溯的港口地点', charts: [], mapLayerId: 'port-location' },
+  { id: 'map-news-event', label: '资讯事件', icon: '▤', description: '查看资讯聚合事件、文章数量、定位范围和来源', charts: [], mapLayerId: 'news-event' },
+  { id: 'news', label: '资讯中心', icon: '▤', description: '汇聚全球资讯、热点词云与 AI 研判，追踪供应链外部变化', charts: [] },
+  { id: 'mineral', label: '矿产资源', icon: '◇', description: '查看矿产生产量、储量、国家排名与来源质量', charts: [] },
 ]
 
 const activeGroup = computed(() => categoryGroups.find(group => group.id === activeCategory.value) || categoryGroups[0])
-const periodLabel = computed(() => periods.find(item => item.value === filters.period)?.label || '月度')
-// The metric strip is part of the workbench shell, so keep the price card's
-// source in the same database request as the visible chart group.  The
-// overview group already contains C01 and the Set removes that duplicate;
-// an unavailable response remains visibly empty instead of being replaced
-// with synthetic values.
-const activeRequestIds = computed(() => [...new Set(['C01', ...activeGroup.value.charts])])
-const activeRequestKey = computed(() => dashboardRequestKey(filters, activeRequestIds.value))
-useDashboardChartBatch(filters, activeRequestIds)
+const isMapLayerCategory = computed(() => Boolean(activeGroup.value.mapLayerId))
+// The metric strip and every group read from the same full real-data snapshot.
+// Changing the visible group is therefore a client-only operation.
+const activeRequestKey = computed(() => dashboardBundleRequestKey(filters, dashboardSnapshotChartIds))
+useDashboardChartBatch(filters, dashboardSnapshotChartIds)
 
 function selectCategory(categoryId) {
-  cancelDashboardPrefetches()
   activeCategory.value = categoryId
 }
 
 function selectTime(value) {
-  cancelDashboardPrefetches()
   setFilterTime(value)
+  cancelDashboardPrefetches({ preserveKey: dashboardBundleRequestKey(filters, dashboardSnapshotChartIds) })
 }
 
 function selectCommodity(value) {
-  cancelDashboardPrefetches()
   setFilterCommodity(value)
-}
-
-function selectPeriod(value) {
-  cancelDashboardPrefetches()
-  setFilterPeriod(value)
-}
-
-function requestIdsForGroup(group) {
-  return [...new Set(['C01', ...(group?.charts || [])])]
+  cancelDashboardPrefetches({ preserveKey: dashboardBundleRequestKey(filters, dashboardSnapshotChartIds) })
 }
 
 function prefetchTime(value) {
-  void scheduleDashboardPrefetch({
-    commodity: filters.commodity,
-    time: value,
-    period: filters.period,
-  }, { ids: activeRequestIds.value })
+  // The active bundle already contains every year. Keep the hook for the
+  // selector's pointer/focus events, but deliberately issue no request.
+  void value
 }
 
 function prefetchGroup(group) {
-  if (!group?.charts || group.id === activeCategory.value) return
-  void scheduleDashboardPrefetch({
-    commodity: filters.commodity,
-    time: filters.time,
-    period: filters.period,
-  }, { ids: requestIdsForGroup(group) })
+  // Group/template changes only select cards from the full in-memory payload.
+  void group
 }
 
 const layoutRecipes = {
@@ -233,10 +252,144 @@ const layoutRecipes = {
       { id: 'C17', span: 7 }, { id: 'C18', span: 5 },
     ],
   },
+  'map-trade-route': {
+    mode: 'map',
+    label: '图层模块 · 贸易航线',
+    charts: [],
+  },
+  'map-risk': {
+    mode: 'map',
+    label: '图层模块 · 灾害风险',
+    charts: [],
+  },
+  'map-mineral-location': {
+    mode: 'map',
+    label: '图层模块 · 矿产地点',
+    charts: [],
+  },
+  'map-port-location': {
+    mode: 'map',
+    label: '图层模块 · 港口地点',
+    charts: [],
+  },
+  'map-news-event': {
+    mode: 'map',
+    label: '图层模块 · 资讯事件',
+    charts: [],
+  },
+  mineral: {
+    mode: 'mineral',
+    label: '矿产事实 · 来源可追溯',
+    charts: [],
+  },
+  news: {
+    mode: 'news',
+    label: '资讯流 · AI 分析联动',
+    charts: [],
+  },
 }
 
 const visualLayout = computed(() => {
   return layoutRecipes[activeCategory.value] || layoutRecipes.overview
+})
+
+const newsStatus = computed(() => newsMeta.value.status || (newsLoading.value ? 'loading' : 'empty'))
+const newsArticleCount = computed(() => Number(newsMeta.value.totalCount ?? newsItems.value.reduce((sum, item) => sum + Number(item?.articleCount || 1), 0)))
+const newsClusterCount = computed(() => Number(newsMeta.value.clusterCount ?? newsItems.value.length))
+const newsLocatedCount = computed(() => Number(newsMeta.value.locatedCount ?? newsItems.value.reduce((sum, item) => sum + (Number.isFinite(Number(item?.lon ?? item?.longitude)) && Number.isFinite(Number(item?.lat ?? item?.latitude)) ? Number(item?.articleCount || 1) : 0), 0)))
+const newsWarnings = computed(() => (Array.isArray(newsMeta.value.warnings) ? newsMeta.value.warnings : []).map(item => typeof item === 'string' ? item : item?.message).filter(Boolean))
+const newsProviderRuns = computed(() => newsMeta.value.providerRuns || newsMeta.value.providerState?.runs || [])
+const newsWordCloud = computed(() => newsMeta.value.wordCloud || { status: 'empty', documentCount: 0, terms: [] })
+const newsDataLabel = computed(() => {
+  if (newsLoading.value && !newsItems.value.length) return '正在读取资讯'
+  return {
+    available: '实时资讯快照',
+    cached: '缓存资讯快照',
+    degraded: '资讯部分降级',
+    warming: '正在采集资讯',
+    unavailable: '资讯接口不可用',
+    empty: '暂无资讯',
+  }[newsStatus.value] || '等待资讯服务确认'
+})
+const newsStatusTone = computed(() => {
+  if (newsLoading.value && !newsItems.value.length) return 'loading'
+  if (newsStatus.value === 'unavailable') return 'error'
+  if (['cached', 'degraded', 'warming'].includes(newsStatus.value)) return 'warning'
+  return 'ok'
+})
+const newsStatusDetail = computed(() => {
+  if (newsLoading.value) return `近 ${newsDays.value} 天 · 正在读取资讯快照`
+  if (newsStatus.value === 'unavailable') return newsWarnings.value[0] || '资讯服务暂时不可用，请稍后重试'
+  if (newsStatus.value === 'warming') return newsWarnings.value[0] || '首次采集完成后将自动显示资讯'
+  const count = newsArticleCount.value
+  const windowLabel = `近 ${newsDays.value} 天`
+  if (!count) return `${windowLabel} · 当前来源暂未返回可展示报道`
+  return `${windowLabel} · ${count} 篇报道 · ${newsClusterCount.value} 个看板位置`
+})
+
+function newsRequestFilters() {
+  return {
+    newsDays: newsDays.value,
+    newsLimit: 120,
+    newsProviderIds: [...newsProviderIds.value],
+    newsFeeds: newsFeeds.value.map(feed => ({
+      id: feed.id,
+      url: feed.url,
+      name: feed.name,
+      sourceType: feed.sourceType,
+      platform: feed.platform,
+      mediaCapabilities: feed.mediaCapabilities,
+      keywords: feed.keywords,
+      commodities: feed.commodities,
+    })),
+    newsPaidTrigger: newsPaidTrigger.value,
+  }
+}
+
+async function loadNews({ force = false } = {}) {
+  const requestId = ++newsRequestSequence
+  newsLoading.value = true
+  if (force) {
+    clearMapLayerCache()
+    await requestNewsRefresh()
+  }
+  try {
+    const payload = await fetchMapLayer('news-event', newsRequestFilters())
+    if (requestId !== newsRequestSequence) return
+    newsItems.value = Array.isArray(payload?.items) ? payload.items : []
+    newsMeta.value = payload && typeof payload === 'object'
+      ? payload
+      : { status: 'empty', warnings: [], providerRuns: [], wordCloud: { status: 'empty', documentCount: 0, terms: [] } }
+  } catch (error) {
+    if (requestId !== newsRequestSequence) return
+    newsItems.value = []
+    newsMeta.value = {
+      status: 'unavailable',
+      warnings: [String(error?.message || '资讯接口请求失败')],
+      providerRuns: [],
+      wordCloud: { status: 'empty', documentCount: 0, terms: [] },
+    }
+  } finally {
+    if (requestId === newsRequestSequence) newsLoading.value = false
+  }
+}
+
+function refreshNews() {
+  void loadNews({ force: true })
+}
+
+function openNewsArticle(item) {
+  const url = String(item?.url || item?.sourceUrl || '').trim()
+  if (!/^https?:\/\//i.test(url) || typeof window === 'undefined') return
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+watch(activeCategory, categoryId => {
+  if (categoryId === 'news' && !newsLoading.value) void loadNews()
+})
+
+watch(newsSourceConfigSignature, () => {
+  if (activeCategory.value === 'news') void loadNews()
 })
 
 const activeSeries = computed(() => {
@@ -260,6 +413,8 @@ const latestZ = computed(() => {
   return latestIndex >= 0 ? Number(values[latestIndex]) : null
 })
 const workspaceDataLabel = computed(() => {
+  if (activeCategory.value === 'news') return newsDataLabel.value
+  if (activeCategory.value === 'mineral') return '固定窗口真实数据'
   if (dashboardChartState.loading && !activeSeries.value) return '正在读取真实数据'
   if (dashboardChartState.error) return '数据接口不可用'
   const meta = activeSeries.value?.meta || {}
@@ -271,11 +426,15 @@ const workspaceDataLabel = computed(() => {
   return activeSeries.value ? '实时数据库' : '等待服务确认'
 })
 const workspaceStatusTone = computed(() => {
+  if (activeCategory.value === 'news') return newsStatusTone.value
+  if (activeCategory.value === 'mineral') return 'ok'
   if (dashboardChartState.error) return 'error'
   if (dashboardChartState.loading && !activeSeries.value) return 'loading'
   return workspaceDataLabel.value === '实时数据库' ? 'ok' : 'warning'
 })
 const workspaceStatusDetail = computed(() => {
+  if (activeCategory.value === 'news') return newsStatusDetail.value
+  if (activeCategory.value === 'mineral') return '固定读取 2025、2026 数据窗口 · 不随工作台时间选择变化'
   const date = activeSeries.value?.meta?.latestAvailableDate
   if (date) return `截至 ${date} · 当前工作台图表仍保留来源与频率标签`
   if (dashboardChartState.error) return '接口失败，未使用本地模拟值'
@@ -289,7 +448,7 @@ const metricCards = computed(() => {
       { label: '最新值', value: '暂无数据', detail: workspaceDataLabel.value, tone: 'neutral', icon: '—' },
       { label: '环比变化', value: '—', detail: '没有可比较的真实观测', tone: 'neutral', icon: '—' },
       { label: '异常评分', value: '—', detail: '没有可计算的真实基准', tone: 'neutral', icon: '—' },
-      { label: '数据覆盖', value: '0期', detail: `${selectedTime.value.label} · ${periodLabel.value}`, tone: 'neutral', icon: '▦' },
+      { label: '数据覆盖', value: '0期', detail: selectedTime.value.label, tone: 'neutral', icon: '▦' },
     ]
   }
   const coverageCount = activeSeries.value.values.filter(value => value != null && Number.isFinite(Number(value))).length
@@ -297,7 +456,7 @@ const metricCards = computed(() => {
     { label: '最新值', value: formatCompact(latestValue.value), detail: activeSeries.value.unit || '当前指标', tone: 'primary', icon: '↗' },
     { label: '环比变化', value: momChange.value == null ? '—' : `${momChange.value >= 0 ? '+' : ''}${momChange.value.toFixed(1)}%`, detail: '较上一期', tone: momChange.value == null ? 'neutral' : momChange.value >= 0 ? 'positive' : 'negative', icon: momChange.value == null ? '—' : momChange.value >= 0 ? '↑' : '↓' },
     { label: '异常评分', value: latestZ.value == null ? '—' : anomalyLevel, detail: latestZ.value == null ? '没有可计算的真实基准' : `Z-score ${latestZ.value.toFixed(2)}`, tone: latestZ.value == null ? 'neutral' : anomalyLevel === '高' ? 'danger' : anomalyLevel === '中' ? 'warning' : 'neutral', icon: latestZ.value == null ? '—' : anomalyLevel === '高' ? '!' : '·' },
-    { label: '数据覆盖', value: `${coverageCount}期`, detail: `${selectedTime.value.label} · ${periodLabel.value} · ${workspaceDataLabel.value}`, tone: 'neutral', icon: '▦' },
+    { label: '数据覆盖', value: `${coverageCount}期`, detail: `${selectedTime.value.label} · ${workspaceDataLabel.value}`, tone: 'neutral', icon: '▦' },
   ]
 })
 
@@ -395,6 +554,11 @@ function formatCompact(value) {
 .analysis-cell :deep(.dashboard-chart-slot) { min-height: 100%; border: 1px solid rgba(96, 141, 184, 0.08); border-radius: var(--panel-radius); background: linear-gradient(145deg, rgba(14, 43, 78, 0.42), rgba(6, 21, 47, 0.46)); box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.012), 0 0 18px rgba(0, 89, 201, 0.035); }
 .analysis-cell :deep(.panel-title) { color: var(--brand-primary); text-shadow: 0 0 9px rgba(0, 229, 255, 0.42); }
 .analysis-cell :deep(.chart-body) { min-height: 220px; }
+.news-center-panel-host { min-width: 0; margin-bottom: 20px; border: 1px solid rgba(86, 225, 242, .16); border-radius: var(--panel-radius); background: linear-gradient(160deg, rgba(5, 29, 58, .72), rgba(3, 13, 31, .72)); box-shadow: inset 0 1px 0 rgba(86, 225, 242, .04), 0 0 22px rgba(0, 89, 201, .08); overflow: hidden; }
+.news-center-panel-host :deep(.news-feed-drawer.is-embedded .news-feed-controls) { background: linear-gradient(180deg, rgba(5, 29, 58, .98), rgba(5, 29, 58, .92)); }
+.news-center-panel-host :deep(.news-feed-drawer.is-embedded .news-feed-header-actions .quiet) { display: inline-flex; }
+.news-center-panel-host :deep(.news-feed-drawer.is-embedded .news-feed-list) { padding-bottom: 24px; }
+.mineral-panel-host { padding-bottom: 20px; }
 @media (max-width: 1180px) { .admin-sidebar { width: 205px; flex-basis: 205px; } .admin-main { padding-inline: 14px; } .filter-toolbar { flex-wrap: wrap; gap: 10px 12px; padding-block: 10px; } .filter-context { display: none; } .analysis-cell { grid-column: span 6 !important; } }
 @media (max-width: 900px) { .admin-sidebar { width: 62px; flex-basis: 62px; padding-inline: 7px; } .brand-block { justify-content: center; padding-inline: 0; border-bottom: none; } .brand-block > div:last-child, .sidebar-section-label, .category-item > span:not(.category-icon), .category-item em, .sidebar-action > span:not(:first-child), .sidebar-footer span:last-child { display: none; } .category-item, .sidebar-action { justify-content: center; padding-inline: 7px; } .filter-toolbar { flex-wrap: wrap; padding-block: 10px; } .filter-separator { display: none; } }
 @media (max-width: 580px) { .admin-main { padding-inline: 10px; } .admin-topbar { min-height: 54px; } .last-sync { display: none; } .filter-toolbar { align-items: flex-start; flex-direction: column; } .product-filter select { min-width: 180px; } }

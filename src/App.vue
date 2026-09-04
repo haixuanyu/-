@@ -1,5 +1,5 @@
 <template>
-  <div class="app-root" :class="{ 'detail-mode': showDetail, 'flat-mode': globeMode === '2d', 'detail-opening': detailMotionPhase === 'opening', 'detail-closing': detailMotionPhase === 'closing', 'detail-settling': detailMotionPhase === 'settling' }">
+  <div ref="appRootRef" class="app-root" :class="{ 'detail-mode': showDetail, 'flat-mode': globeLayoutMode === '2d', 'news-sheet-dragging': newsSheetDragging, 'detail-opening': detailMotionPhase === 'opening', 'detail-closing': detailMotionPhase === 'closing', 'detail-settling': detailMotionPhase === 'settling' }">
     <canvas ref="starsCanvas" class="stars-canvas"></canvas>
     <template v-if="isChartDetail">
       <ChartDetailPage
@@ -32,11 +32,13 @@
             <DashboardChartSlot
               :key="slot.key"
               :chart-id="homepageLayout.slots[slot.key].chartId"
-              :request-ids="homepageLayout.chartIds"
+              :request-ids="dashboardSnapshotChartIds"
               :replacement-from="homepageLayout.slots[slot.key].replacementFrom"
               :replacement-reason="homepageLayout.slots[slot.key].replacementReason"
+              :homepage="true"
               :show-id="false"
               @open-detail="openChartDetail"
+              @rendered="handleHomepageChartRendered"
             />
           </div>
         </div>
@@ -47,7 +49,7 @@
       </div>
 
       <div class="globe-area" :class="{ 'globe-left': showDetail && detailMotionPhase !== 'closing' }">
-        <MapChart v-if="mapReady" ref="globeMapRef" @mode-change="handleMapModeChange" @ready="handleGlobeReady" />
+        <MapChart v-if="mapReady" ref="globeMapRef" @mode-change="handleMapModeChange" @news-layout="handleNewsFeedLayout" @ready="handleGlobeReady" @country-select="handleCountrySelect" />
         <div v-else class="map-loading-shell" role="status" aria-live="polite">
           <span class="loading-spinner" aria-hidden="true"></span>
           <span>正在准备地图资源…</span>
@@ -134,11 +136,13 @@
             <DashboardChartSlot
               :key="slot.key"
               :chart-id="homepageLayout.slots[slot.key].chartId"
-              :request-ids="homepageLayout.chartIds"
+              :request-ids="dashboardSnapshotChartIds"
               :replacement-from="homepageLayout.slots[slot.key].replacementFrom"
               :replacement-reason="homepageLayout.slots[slot.key].replacementReason"
+              :homepage="true"
               :show-id="false"
               @open-detail="openChartDetail"
+              @rendered="handleHomepageChartRendered"
             />
         </div>
       </div>
@@ -162,6 +166,14 @@
       @open-chart-detail="openChartDetail"
     />
     <DashboardConfigDrawer :open="configOpen" @close="configOpen = false" />
+    <CountryOverviewDrawer
+      :open="countryOverviewOpen"
+      :country="selectedCountry"
+      :commodity="countryOverviewCommodity"
+      :year="countryOverviewYear"
+      :news-days="newsDays"
+      @close="closeCountryOverview"
+    />
   </div>
 </template>
 
@@ -170,15 +182,17 @@ import { computed, defineAsyncComponent, h, ref, onMounted, onUnmounted, nextTic
 import DashboardChartSlot from './components/DashboardChartSlot.vue'
 import DashboardConfigDrawer from './components/DashboardConfigDrawer.vue'
 import ChartDetailPage from './components/ChartDetailPage.vue'
+import CountryOverviewDrawer from './components/CountryOverviewDrawer.vue'
 import { useDashboardFilters } from './state/dashboardFilters.js'
-import { useDashboardLayout } from './state/dashboardLayout.js'
+import { dashboardSnapshotChartIds, useDashboardLayout } from './state/dashboardLayout.js'
 import { resolveHomepageLayout } from './state/dashboardCompatibility.js'
-import { cancelDashboardPrefetches, dashboardChartState, scheduleDashboardPrefetch } from './state/dashboardChartData.js'
-import { fetchDashboardReadiness, fetchDataStatus, fetchHealthStatus } from './api/dashboardApi.js'
+import { cancelDashboardPrefetches, dashboardChartState, scheduleDashboardBundlePrefetch } from './state/dashboardChartData.js'
+import { dashboardBundleRequestKey, fetchDashboardReadiness, fetchDataStatus, fetchHealthStatus } from './api/dashboardApi.js'
 import { useAppRouter } from './router.js'
 import { useArcControls } from './composables/useArcControls.js'
 import { useStarfield } from './composables/useStarfield.js'
 import { useDashboardChartBatch } from './composables/useDashboardChartBatch.js'
+import { useNewsSources } from './state/newsSources.js'
 
 const AsyncComponentLoading = {
   name: 'AsyncComponentLoading',
@@ -212,14 +226,24 @@ let mapLoadTimer = null
 let statusRefreshTimer = null
 let statusAuditTimer = null
 let statusRequestSequence = 0
-const STATUS_AUDIT_INTERVAL_MS = 60 * 1000
+// Source data is monthly/annual and is already cached by the dashboard API.
+// Periodic readiness checks repeat the expensive coverage summary; keep the
+// lightweight health/runtime check at a five-minute cadence.
+const STATUS_AUDIT_INTERVAL_MS = 5 * 60 * 1000
+const PREFETCH_INTENT_DELAY_MS = 80
 
 const starsCanvas = ref(null)
 const headerRef = ref(null)
 const leftPanelGroupRef = ref(null)
 const rightPanelsRef = ref(null)
 const globeMapRef = ref(null)
+const appRootRef = ref(null)
 const globeMode = ref('3d')
+// Keep the map container at the previous projection's size while Cesium is
+// morphing. Applying the news-sheet bottom offset in the middle of a morph
+// changes the canvas aspect ratio and makes the globe visibly jump.
+const globeLayoutMode = ref('3d')
+const newsSheetDragging = ref(false)
 const controlRingsHidden = ref(false)
 const globeBoundsReady = ref(false)
 const globeBounds = ref({ centerX: 0, centerY: 0, radius: 0 })
@@ -227,58 +251,73 @@ const panelMotionEnabled = ref(false)
 const panelsHidden = ref(false)
 const rightPanelsHidden = ref(false)
 const panelMotionPhase = ref('')
-const { filters, timeOptions: sharedTimeOptions, commodityOptions: sharedCommodityOptions, selectedTime, selectedCommodity, setTime: setFilterTime, setCommodity: setFilterCommodity, setPeriod: setFilterPeriod, setMapMode, loadCommodityOptions, isTimeAvailable, catalogState } = useDashboardFilters()
+const { filters, timeOptions: sharedTimeOptions, commodityOptions: sharedCommodityOptions, selectedTime, selectedCommodity, setTime: setFilterTime, setCommodity: setFilterCommodity, setMapMode, loadCommodityOptions, isTimeAvailable, catalogState } = useDashboardFilters()
+const { newsDays } = useNewsSources()
 const { layout, slotKeys } = useDashboardLayout()
 const { isWorkbench, isChartDetail, chartDetailId, chartDetailCommodity, navigateTo } = useAppRouter()
+const countryOverviewOpen = ref(false)
+const selectedCountry = ref(null)
+
+function handleCountrySelect(payload) {
+  const countryCode = String(payload?.countryCode || '').trim()
+  const atlasName = String(payload?.atlasName || '').trim()
+  if (!countryCode && !atlasName) return
+  selectedCountry.value = {
+    countryCode,
+    atlasName,
+    commodity: payload?.commodity || filters.commodity,
+    year: Object.prototype.hasOwnProperty.call(payload || {}, 'year') ? payload.year : filters.time,
+  }
+  countryOverviewOpen.value = true
+}
+
+const countryOverviewCommodity = computed(() => selectedCountry.value?.commodity || filters.commodity)
+const countryOverviewYear = computed(() => (
+  selectedCountry.value && Object.prototype.hasOwnProperty.call(selectedCountry.value, 'year')
+    ? selectedCountry.value.year
+    : filters.time
+))
+
+function closeCountryOverview() {
+  countryOverviewOpen.value = false
+  selectedCountry.value = null
+}
 
 // Selection changes immediately withdraw speculative work. The batch
 // composable still debounces the visible request, so only the final choice
-// reaches the backend while old hover/warmup tasks are released at once.
+// reaches the backend while old hover/focus prefetch tasks are released.
 function clearSelectionReadiness() {
   dataReadiness.value = null
   readinessRequestFailed.value = false
 }
 
-function cancelDashboardWarmup() {
-  if (dashboardWarmupIdleId !== null) {
-    window.cancelIdleCallback?.(dashboardWarmupIdleId)
-    dashboardWarmupIdleId = null
-  }
-  if (dashboardWarmupTimer !== null) {
-    window.clearTimeout(dashboardWarmupTimer)
-    dashboardWarmupTimer = null
-  }
-}
-
 function setTime(value) {
-  cancelDashboardPrefetches()
-  cancelDashboardWarmup()
   setFilterTime(value)
+  cancelDashboardPrefetches({ preserveKey: dashboardBundleRequestKey(filters, dashboardSnapshotChartIds) })
   clearSelectionReadiness()
 }
 
 function setCommodity(value) {
-  cancelDashboardPrefetches()
-  cancelDashboardWarmup()
   setFilterCommodity(value)
+  cancelDashboardPrefetches({ preserveKey: dashboardBundleRequestKey(filters, dashboardSnapshotChartIds) })
   clearSelectionReadiness()
-}
-
-function setPeriod(value) {
-  cancelDashboardPrefetches()
-  cancelDashboardWarmup()
-  setFilterPeriod(value)
-  clearSelectionReadiness()
+  // The page-level batch owns the one all-years bundle request. A hover
+  // prefetch, when present, is keyed identically and is promoted by that
+  // loader instead of starting another request.
 }
 
 const homepageLayout = computed(() => resolveHomepageLayout(layout, {
   commodity: selectedCommodity.value?.value,
   catalogOptions: sharedCommodityOptions.value,
 }))
+// The request always uses the complete registry; this separate reactive list
+// only tells the audit which six homepage cards are expected to render.
+const homepageRenderChartIds = computed(() => homepageLayout.value.chartIds.slice())
 const { reloadDashboardCharts } = useDashboardChartBatch(
   filters,
-  computed(() => homepageLayout.value.chartIds),
+  dashboardSnapshotChartIds,
   computed(() => !isWorkbench.value && !isChartDetail.value),
+  { renderIdsSource: homepageRenderChartIds },
 )
 
 function summarizeVisibleCharts(charts) {
@@ -462,8 +501,7 @@ async function refreshSystemStatus({ refreshCatalog = false, includeReadiness = 
     ? fetchDashboardReadiness({
       commodity: filters.commodity,
       year: filters.time,
-      period: filters.period,
-      ids: homepageLayout.value.chartIds,
+      ids: dashboardSnapshotChartIds,
       scope: filters.scope,
     })
     : Promise.resolve(null)
@@ -488,38 +526,51 @@ async function refreshSystemStatus({ refreshCatalog = false, includeReadiness = 
 
 function retrySystemStatus() {
   void reloadDashboardCharts()
-  void refreshSystemStatus({ refreshCatalog: true, includeReadiness: false })
-  scheduleSystemStatusRefresh({ delay: 900 })
+  // A user-initiated retry is the one case where the complete readiness
+  // summary is useful immediately. Periodic checks below stay lightweight.
+  void refreshSystemStatus({ refreshCatalog: true, includeReadiness: true })
 }
 
-function scheduleSystemStatusRefresh({ delay = 900 } = {}) {
+function scheduleSystemStatusRefresh({ delay = 900, includeReadiness = false } = {}) {
   clearTimeout(statusRefreshTimer)
   statusRefreshTimer = window.setTimeout(() => {
     statusRefreshTimer = null
+    if (isWorkbench.value || isChartDetail.value || document.visibilityState === 'hidden') return
     if (dashboardChartState.loading || dashboardChartState.refreshing) {
-      scheduleSystemStatusRefresh({ delay: 700 })
+      scheduleSystemStatusRefresh({ delay: 700, includeReadiness })
       return
     }
-    void refreshSystemStatus({ includeReadiness: true })
+    void refreshSystemStatus({ includeReadiness })
   }, Math.max(0, Number(delay) || 0))
 }
 
+function startMapResourceLoad() {
+  if (mapReady.value) return
+  if (mapLoadIdleId !== null && typeof window !== 'undefined') window.cancelIdleCallback?.(mapLoadIdleId)
+  if (mapLoadTimer !== null && typeof window !== 'undefined') window.clearTimeout(mapLoadTimer)
+  mapLoadIdleId = null
+  mapLoadTimer = null
+  mapReady.value = true
+}
+
 function scheduleMapResourceLoad() {
-  const load = () => { mapLoadIdleId = null; mapLoadTimer = null; mapReady.value = true }
-  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-    mapLoadIdleId = window.requestIdleCallback(load, { timeout: 900 })
-  } else {
-    mapLoadTimer = window.setTimeout(load, 320)
-  }
+  if (mapReady.value || mapLoadIdleId !== null || mapLoadTimer !== null) return
+  // Chart-first startup: let the first visible chart claim the main thread,
+  // but always release the map after 700ms when the chart request fails.
+  mapLoadTimer = window.setTimeout(startMapResourceLoad, 700)
+}
+
+function handleHomepageChartRendered() {
+  if (!mapReady.value) startMapResourceLoad()
 }
 
 let detailMotionTimer = null
 let controlRingsTimer = null
 let panelMotionTimer = null
 let globeMeasureFrame = null
-let dashboardWarmupIdleId = null
-let dashboardWarmupTimer = null
+let globeReadyLayoutTimer = null
 const MODE_TRANSITION_MS = 540
+const MAP_LAYOUT_SETTLE_MS = 280
 const DETAIL_TRANSITION_MS = 850
 const DETAIL_CLOSE_TRANSITION_MS = DETAIL_TRANSITION_MS
 const DETAIL_PANEL_REVEAL_MS = 220
@@ -577,66 +628,20 @@ function preloadChinaMode() {
   globeMapRef.value?.preloadChinaMode?.()
 }
 
-function chartIdsForCommodity(commodity) {
-  return resolveHomepageLayout(layout, {
-    commodity,
-    catalogOptions: sharedCommodityOptions.value,
-  }).chartIds
-}
-
 function prefetchTimeOption(valueOrLabel) {
   const value = String(valueOrLabel || '').replace('年', '')
   if (!value || !isTimeAvailable(value)) return
-  void scheduleDashboardPrefetch({
-    commodity: selectedCommodity.value?.value,
-    time: value,
-    period: filters.period,
-  }, { ids: homepageLayout.value.chartIds })
+  // All years are carried by one bundle; hovering a year never needs a
+  // speculative network request.
 }
 
 function prefetchCommodityIndex(index) {
   const option = sharedCommodityOptions.value[index]
   if (!option?.value) return
-  void scheduleDashboardPrefetch({
+  void scheduleDashboardBundlePrefetch({
     commodity: option.value,
-    time: filters.time,
-    period: filters.period,
-  }, { ids: chartIdsForCommodity(option.value) })
-}
-
-function scheduleDashboardWarmup() {
-  if (dashboardWarmupIdleId !== null || dashboardWarmupTimer !== null) return
-  const run = () => {
-    dashboardWarmupIdleId = null
-    dashboardWarmupTimer = null
-    if (dashboardChartState.loading || dashboardChartState.refreshing) return
-    const candidates = []
-    const add = (commodity, time) => {
-      const key = `${commodity}|${time}|${filters.period}`
-      if (!candidates.some(item => item.key === key)) {
-        candidates.push({
-          key,
-          filters: { commodity, time, period: filters.period },
-          ids: chartIdsForCommodity(commodity),
-        })
-      }
-    }
-    const timeIndex = sharedTimeOptions.findIndex(item => item.value === filters.time)
-    ;[timeIndex - 1, timeIndex + 1]
-      .map(index => sharedTimeOptions[index])
-      .filter(item => item && isTimeAvailable(item.value))
-      .forEach(item => add(filters.commodity, item.value))
-    // Warm only one adjacent window after the visible batch is idle. A second
-    // speculative build is more expensive than the latency it saves on the
-    // next click, especially when the database is remote.
-    const candidate = candidates[0]
-    if (candidate) void scheduleDashboardPrefetch(candidate.filters, { ids: candidate.ids, delay: 1200 })
-  }
-  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-    dashboardWarmupIdleId = window.requestIdleCallback(run, { timeout: 1200 })
-  } else {
-    dashboardWarmupTimer = window.setTimeout(run, 900)
-  }
+    scope: filters.scope,
+  }, { ids: dashboardSnapshotChartIds, delay: PREFETCH_INTENT_DELAY_MS })
 }
 
 function refreshGlobeBounds(nextBounds = null) {
@@ -688,7 +693,17 @@ function fitGlobeToViewport(initialBounds = null) {
 }
 
 function handleGlobeReady(bounds) {
-  fitGlobeToViewport(bounds)
+  // The child emits ready only after Cesium's morph has completed. Commit the
+  // surrounding layout now, then wait for its short bottom transition before
+  // resizing the renderer once against the final canvas dimensions.
+  globeLayoutMode.value = globeMode.value
+  if (globeReadyLayoutTimer !== null) window.clearTimeout(globeReadyLayoutTimer)
+  globeReadyLayoutTimer = window.setTimeout(() => {
+    globeReadyLayoutTimer = null
+    if (!mapReady.value || globeMode.value !== globeLayoutMode.value) return
+    scheduleControlRings(globeMode.value, 0)
+    fitGlobeToViewport(bounds)
+  }, MAP_LAYOUT_SETTLE_MS)
 }
 
 function scheduleGlobeBoundsRefresh() {
@@ -735,7 +750,7 @@ function waitForGlobeTransformToSettle(timeout = DETAIL_CLOSE_TRANSITION_MS + 24
   })
 }
 
-function scheduleControlRings(mode) {
+function scheduleControlRings(mode, delay = MODE_TRANSITION_MS) {
   clearTimeout(controlRingsTimer)
   if (mode === '2d') {
     controlRingsHidden.value = true
@@ -747,17 +762,41 @@ function scheduleControlRings(mode) {
   globeBoundsReady.value = false
   controlRingsTimer = window.setTimeout(() => {
     controlRingsTimer = null
-    fitGlobeToViewport()
+    // A ready event normally performed the final resize already. Keep this
+    // fallback for initialisation/races, but never resize twice in one frame.
+    if (!globeBoundsReady.value) fitGlobeToViewport()
     revealControlRingsWhenReady(0)
-  }, MODE_TRANSITION_MS)
+  }, Math.max(0, Number(delay) || 0))
+}
+
+function hideControlRingsDuringModeTransition() {
+  clearTimeout(controlRingsTimer)
+  controlRingsTimer = null
+  controlRingsHidden.value = true
+  globeBoundsReady.value = false
 }
 
 function handleMapModeChange(mode) {
   if (mode === globeMode.value) return
   startPanelMotion(mode)
+  hideControlRingsDuringModeTransition()
+  // A projection switch can unmount the resident sheet while a pointer is
+  // still active. Do not carry the no-transition drag class into the next
+  // 2D session.
+  newsSheetDragging.value = false
   globeMode.value = mode
   setMapMode(mode)
-  scheduleControlRings(mode)
+}
+
+function handleNewsFeedLayout(layout) {
+  const mode = layout?.mode || globeMode.value
+  const is2dSheet = mode === '2d' && layout?.visible
+  newsSheetDragging.value = Boolean(is2dSheet && layout?.dragging)
+  const height = is2dSheet ? Math.max(0, Number(layout.height) || 0) : 0
+  // Updating the custom property directly avoids re-rendering the whole App
+  // tree for every pointermove. The drawer and map can therefore share the
+  // same frame without Vue scheduling work for all dashboard children.
+  appRootRef.value?.style.setProperty('--news-sheet-height', `${height}px`)
 }
 
 function startPanelMotion(mode) {
@@ -789,15 +828,18 @@ function setGlobeMode(mode, { animatePanels = true } = {}) {
     stopPanelMotion()
     panelsHidden.value = mode === '2d'
   }
+  hideControlRingsDuringModeTransition()
+  newsSheetDragging.value = false
   globeMode.value = mode
   setMapMode(mode)
-  scheduleControlRings(mode)
   // MapChart observes the shared map mode. Keeping the transition request in
   // shared state avoids calling an unready async component ref when a user
   // clicks 2D before the Cesium wrapper has finished resolving.
 }
 
 function openWorkbench() {
+  closeCountryOverview()
+  cancelDashboardPrefetches()
   showDetail.value = false
   detailMotionPhase.value = ''
   detailContentVisible.value = false
@@ -813,6 +855,8 @@ function openWorkbench() {
 function openChartDetail(chartId) {
   const normalized = String(chartId || '').trim().toUpperCase()
   if (!normalized) return
+  closeCountryOverview()
+  cancelDashboardPrefetches()
   const commodity = encodeURIComponent(filters.commodity || selectedCommodity.value?.value || 'corn')
   navigateTo(`/charts/${encodeURIComponent(normalized)}?commodity=${commodity}`)
 }
@@ -822,6 +866,7 @@ function backFromChartDetail() {
 }
 
 function openScreen() {
+  closeCountryOverview()
   showDetail.value = false
   detailMotionPhase.value = ''
   detailContentVisible.value = false
@@ -832,11 +877,11 @@ function openScreen() {
   controlRingsHidden.value = false
   globeBoundsReady.value = false
   setGlobeMode('3d', { animatePanels: false })
-  setPeriod('month')
   navigateTo('/screen')
 }
 
 function openBriefing() {
+  closeCountryOverview()
   showDetail.value = true
   detailContentVisible.value = false
   rightPanelsHidden.value = true
@@ -856,6 +901,7 @@ function openBriefing() {
 async function toggleDetail() {
   if (detailMotionPhase.value) return
   const nextShowDetail = !showDetail.value
+  if (nextShowDetail) closeCountryOverview()
   stopPanelMotion()
   clearTimeout(detailMotionTimer)
   clearTimeout(controlRingsTimer)
@@ -918,25 +964,30 @@ let timer
 let globeResizeHandler = null
 
 onMounted(() => {
-  // The homepage is intentionally monthly. The workbench can change the
-  // shared period, but returning to /screen must restore this contract.
-  setPeriod('month')
+  // TIME is the only user-facing temporal control. The internal chart
+  // request keeps its compatibility cadence while each source reports the
+  // effective frequency in the returned metadata.
   scheduleMapResourceLoad()
   // Health is cheap and can be checked immediately. Readiness is deliberately
   // deferred until the visible chart batch settles so its all-chart summary
   // cannot compete with the first paint.
   void refreshSystemStatus({ includeReadiness: false })
   void loadCommodityOptions().then(() => {
-    if (!isChartDetail.value) scheduleDashboardWarmup()
-    if (!isWorkbench.value && !isChartDetail.value) scheduleSystemStatusRefresh({ delay: 1200 })
+    if (!isWorkbench.value && !isChartDetail.value) {
+      // Run the one full readiness summary after the visible six-chart batch
+      // settles; the scheduler defers while that batch is still active.
+      scheduleSystemStatusRefresh({ delay: 1200, includeReadiness: true })
+    }
   })
   updateTime()
   lastUpdate.value = currentTime.value
   timer = setInterval(updateTime, 1000)
   statusAuditTimer = window.setInterval(() => {
-    if (isWorkbench.value || isChartDetail.value || statusLoading.value) return
+    if (isWorkbench.value || isChartDetail.value || statusLoading.value || document.visibilityState === 'hidden') return
     if (dashboardChartState.loading || dashboardChartState.refreshing) return
-    scheduleSystemStatusRefresh({ delay: 0 })
+    // Periodic monitoring only needs the cheap health/runtime endpoints. The
+    // full readiness summary is reserved for initial load and manual retry.
+    scheduleSystemStatusRefresh({ delay: 0, includeReadiness: false })
   }, STATUS_AUDIT_INTERVAL_MS)
   globeResizeHandler = () => {
     scheduleGlobeBoundsRefresh()
@@ -952,8 +1003,7 @@ onUnmounted(() => {
   clearTimeout(detailMotionTimer)
   clearTimeout(controlRingsTimer)
   clearTimeout(panelMotionTimer)
-  if (dashboardWarmupIdleId !== null) window.cancelIdleCallback?.(dashboardWarmupIdleId)
-  if (dashboardWarmupTimer !== null) window.clearTimeout(dashboardWarmupTimer)
+  clearTimeout(globeReadyLayoutTimer)
   if (mapLoadIdleId !== null) window.cancelIdleCallback?.(mapLoadIdleId)
   if (mapLoadTimer !== null) window.clearTimeout(mapLoadTimer)
   clearTimeout(statusRefreshTimer)
@@ -1252,7 +1302,16 @@ onUnmounted(() => {
   right: 0;
   bottom: 0;
   z-index: 2;
-  transition: transform 0.85s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: bottom 0.26s ease, transform 0.85s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.app-root.flat-mode .globe-area { bottom: var(--news-sheet-height, 0px); }
+.app-root.flat-mode.news-sheet-dragging .globe-area {
+  /* Keep the Cesium viewport dimensions stable during pointermove. Clipping
+     the lower edge is compositor-friendly and avoids a layout/resize loop;
+     the normal bottom transition resumes once the drag settles. */
+  bottom: 0;
+  clip-path: inset(0 0 var(--news-sheet-height, 0px) 0);
+  transition: bottom 0s linear, clip-path 0s linear, transform 0.85s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .globe-area.globe-left {
   transform: translateX(-40%) scale(2);

@@ -3,6 +3,120 @@ function list(value) {
   return value == null ? [] : [value]
 }
 
+function valueShape(value) {
+  if (value == null) return 'null'
+  if (Array.isArray(value)) return `array:${value.length}`
+  if (typeof value === 'object') {
+    return Object.prototype.hasOwnProperty.call(value, 'value') ? 'object:value' : 'object'
+  }
+  return typeof value
+}
+
+function hasMeaningfulValue(value) {
+  if (value == null) return false
+  if (Array.isArray(value)) return value.some(item => item != null)
+  if (typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'value')) {
+    return hasMeaningfulValue(value.value)
+  }
+  return true
+}
+
+function seriesShape(series, index) {
+  const data = Array.isArray(series?.data) ? series.data : []
+  const firstValue = data.find(value => value != null)
+  const encode = series?.encode && typeof series.encode === 'object'
+    ? [series.encode.x ?? null, series.encode.y ?? null]
+    : null
+  return {
+    id: String(series?.id || `${series?.type || 'series'}:${series?.name || index}`),
+    type: String(series?.type || ''),
+    coordinateSystem: String(series?.coordinateSystem || ''),
+    xAxisIndex: Number(series?.xAxisIndex || 0),
+    yAxisIndex: Number(series?.yAxisIndex || 0),
+    datasetId: series?.datasetId ? String(series.datasetId) : '',
+    encode,
+    dataShape: series?.datasetId ? 'dataset' : valueShape(firstValue),
+    dataPresence: series?.datasetId ? 'dataset' : data.some(hasMeaningfulValue) ? 'populated' : 'empty',
+  }
+}
+
+/**
+ * Return a numeric-value-independent description of the ECharts option shape.
+ *
+ * Category values and series lengths are deliberately excluded: changing a
+ * year or the number of available observations is still a data update that
+ * ECharts can interpolate.  Empty-versus-populated data is retained because
+ * that boundary needs a complete replacement, while series identity,
+ * coordinate type and dataset dimensions prevent a mode/category switch from
+ * accidentally merging stale components into the new chart.
+ */
+export function chartOptionStructureSignature(option) {
+  if (!option || typeof option !== 'object' || Array.isArray(option)) return ''
+  const axes = axisName => list(option[axisName]).map((axis, index) => ({
+    id: String(axis?.id || `${axisName}:${index}`),
+    type: String(axis?.type || ''),
+    gridIndex: Number(axis?.gridIndex || 0),
+  }))
+  const datasets = list(option.dataset).map((dataset, index) => {
+    const source = Array.isArray(dataset?.source) ? dataset.source : []
+    const dimensions = Array.isArray(source[0])
+      ? source[0].map(value => String(value))
+      : Array.isArray(dataset?.dimensions)
+        ? dataset.dimensions.map(value => String(value))
+        : []
+    const hasData = source.slice(1).some(row => Array.isArray(row) && row.slice(1).some(hasMeaningfulValue))
+    return {
+      id: String(dataset?.id || `dataset:${index}`),
+      dimensions,
+      dataPresence: hasData ? 'populated' : 'empty',
+    }
+  })
+  return JSON.stringify({
+    series: list(option.series).map(seriesShape),
+    xAxis: axes('xAxis'),
+    yAxis: axes('yAxis'),
+    dataset: datasets,
+    gridCount: list(option.grid).length,
+  })
+}
+
+function setLabelValueAnimation(label, enabled) {
+  if (!label || typeof label !== 'object' || label.show === false) return
+  label.valueAnimation = enabled
+}
+
+/**
+ * Apply the short homepage transition and numeric-label interpolation in one
+ * place.  Complex coordinate labels (scatter, heatmap, treemap and sankey)
+ * are intentionally left alone because their displayed value is an array or
+ * a category name rather than a scalar number.
+ */
+export function configureDashboardChartAnimation(option, { enabled = false, duration = 180 } = {}) {
+  if (!option || typeof option !== 'object' || Array.isArray(option)) return option
+  const active = Boolean(enabled)
+  const transitionDuration = active ? Math.max(0, Number(duration) || 0) : 0
+  option.animation = active
+  option.animationDuration = transitionDuration
+  option.animationDurationUpdate = transitionDuration
+  option.animationEasing = 'cubicOut'
+  option.animationEasingUpdate = 'cubicOut'
+
+  list(option.series).forEach(series => {
+    if (!series || typeof series !== 'object') return
+    if (series.type === 'gauge') {
+      if (series.detail && typeof series.detail === 'object') {
+        series.detail.valueAnimation = active
+      }
+      return
+    }
+    if (series.type === 'bar' || series.type === 'line') {
+      setLabelValueAnimation(series.label, active)
+      setLabelValueAnimation(series.endLabel, active)
+    }
+  })
+  return option
+}
+
 function safeId(value) {
   return String(value || 'item')
     .trim()

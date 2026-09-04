@@ -1,0 +1,11 @@
+{
+  "sources": [
+    {
+      "source": "usgs_mcs",
+      "itemId": "6797fc06d34ea8c18376e173",
+      "sourceUrl": "https://data.usgs.gov/datacatalog/data/USGS%3A6797fc06d34ea8c18376e173",
+      "releaseDate": "2025-04-08",
+      "geoScope": "US"
+    }
+  ]
+}

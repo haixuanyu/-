@@ -62,6 +62,18 @@ export default defineConfig({
         target: backendProxyTarget,
         changeOrigin: true,
       },
+      '/api/minerals': {
+        target: backendProxyTarget,
+        changeOrigin: true,
+      },
+      '/api/countries': {
+        target: backendProxyTarget,
+        changeOrigin: true,
+      },
+      '/api/industry-locations': {
+        target: backendProxyTarget,
+        changeOrigin: true,
+      },
       '/api/news': {
         target: backendProxyTarget,
         changeOrigin: true,

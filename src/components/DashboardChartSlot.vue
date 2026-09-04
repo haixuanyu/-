@@ -24,12 +24,6 @@
             <button type="button" :class="{ active: rankingMode === 'import' }" @click="rankingMode = 'import'">进口来源</button>
             <button type="button" :class="{ active: rankingMode === 'export' }" @click="rankingMode = 'export'">出口目的</button>
           </div>
-          <div v-else-if="props.chartId === 'C09'" class="chart-tabs" role="group" aria-label="结构分析类型">
-            <button v-if="backendData?.tradeParts?.length" type="button" :class="{ active: structureMode === 'summary' }" @click="structureMode = 'summary'">进出口</button>
-            <button v-if="backendData?.importRows?.length" type="button" :class="{ active: structureMode === 'import' }" @click="structureMode = 'import'">进口来源</button>
-            <button v-if="backendData?.exportRows?.length" type="button" :class="{ active: structureMode === 'export' }" @click="structureMode = 'export'">出口去向</button>
-            <button v-if="backendData?.usageParts?.length" type="button" :class="{ active: structureMode === 'usage' }" @click="structureMode = 'usage'">用途</button>
-          </div>
           <button v-else-if="props.chartId === 'C14'" type="button" class="detail-toggle" @click="deviationDetail = !deviationDetail">
             {{ deviationDetail ? '返回偏离度' : '查看布林带' }}
           </button>
@@ -106,7 +100,7 @@
         </div>
         <div class="panel-action-row panel-action-row-meta">
           <span v-if="offlineLabel" class="panel-meta panel-meta-warning">{{ offlineLabel }}</span>
-          <span class="panel-meta panel-meta-summary">{{ periodLabel }} · {{ selectedCommodity.label }} · {{ scopeLabel }}<template v-if="frequencyLabel"> · {{ frequencyLabel }}</template><template v-if="coverageLabel"> · {{ coverageLabel }}</template><template v-if="asOfLabel"> · 截至 {{ asOfLabel }}</template></span>
+          <span class="panel-meta panel-meta-summary">{{ timeLabel }} · {{ selectedCommodity.label }} · {{ scopeLabel }}<template v-if="frequencyLabel"> · {{ frequencyLabel }}</template><template v-if="coverageLabel"> · {{ coverageLabel }}</template><template v-if="asOfLabel"> · 截至 {{ asOfLabel }}</template></span>
           <span v-if="snapshotLabel" :class="['panel-meta', 'panel-meta-warning', snapshotWarningClass]">{{ snapshotLabel }}</span>
           <span v-if="stalenessLabel" class="panel-meta panel-meta-warning">{{ stalenessLabel }}</span>
           <button
@@ -126,10 +120,15 @@
       </div>
     </div>
     <div class="chart-body-wrap">
-      <div ref="chartRef" class="chart-body" role="img" tabindex="0" :aria-label="`${panelTitle}，${periodLabel}，${selectedCommodity.label}`"></div>
+      <div ref="chartRef" class="chart-body" role="img" tabindex="0" :aria-label="`${panelTitle}，${timeLabel}，${selectedCommodity.label}`"></div>
       <div v-if="!backendData && dashboardChartState.loading" class="chart-empty-overlay chart-empty-overlay-loading" role="status" aria-live="polite">
         <span class="loading-spinner" aria-hidden="true"></span>
         <span>正在读取后端真实数据…</span>
+      </div>
+      <div v-else-if="backendData?.meta?.snapshotUnavailable" class="chart-empty-overlay" role="status" aria-live="polite">
+        <strong>当前图表快照版本过旧</strong>
+        <span>该图表已停止使用旧计算结果，请重试或等待快照更新</span>
+        <button type="button" class="chart-retry-button" @click.stop="retryCurrentCharts">重试</button>
       </div>
       <div v-else-if="!backendData && dashboardChartState.error" class="chart-empty-overlay" role="status" aria-live="polite">
         <strong>当前筛选更新失败</strong>
@@ -148,17 +147,22 @@ import {
   dashboardChartState,
   getDashboardChartPayload,
   getDashboardChartRevision,
-  loadDashboardCharts,
+  loadDashboardChartBundle,
   loadDashboardChartTrace,
 } from '../state/dashboardChartData.js'
-import { dashboardRequestKey } from '../api/dashboardApi.js'
+import { dashboardBundleRequestKey } from '../api/dashboardApi.js'
 import { CHART_REGISTRY } from '../state/dashboardLayout.js'
 import { createDashboardChartOptionBuilder } from '../charts/dashboardChartOptions.js'
 import { CHART_VISUAL_VERSION, chartAnimationEnabled, enhanceChartText, resolveStableChartDensity } from '../charts/dashboardChartData.js'
 import { chartPointBudget, downsampleChartPayload } from '../utils/dataSampling.js'
-import { getCachedDashboardOption, optimizeDashboardChartOption } from '../utils/chartOptionOptimization.js'
+import {
+  chartOptionStructureSignature,
+  configureDashboardChartAnimation,
+  getCachedDashboardOption,
+  optimizeDashboardChartOption,
+} from '../utils/chartOptionOptimization.js'
 import { markDashboardChartRendered } from '../utils/dashboardPerformance.js'
-import { cancelChartUpdates, enqueueChartUpdate } from '../utils/chartRenderQueue.js'
+// ECharts itself is scheduled through useChart's shared render queue.
 
 const props = defineProps({
   chartId: { type: String, required: true },
@@ -166,16 +170,23 @@ const props = defineProps({
   requestIds: { type: Array, default: () => [] },
   replacementFrom: { type: String, default: '' },
   replacementReason: { type: String, default: '' },
+  // Homepage, workbench and detail views are controlled by TIME. The
+  // backend's effective source frequency, when available, is displayed
+  // separately in the metadata row.
+  homepage: { type: Boolean, default: false },
 })
-const emit = defineEmits(['open-detail'])
+const emit = defineEmits(['open-detail', 'rendered'])
 
 // Instance creation is queued with the first option so six slots never
 // synchronously initialise six ECharts schedulers in one mount task.
 const { chartRef, setOption } = useChart(false)
-const { filters, selectedTime, selectedCommodity, selectedPeriod } = useDashboardFilters()
+const { filters, selectedTime, selectedCommodity } = useDashboardFilters()
 const chartMeta = computed(() => CHART_REGISTRY.find(item => item.id === props.chartId) || CHART_REGISTRY[0])
 const rankingMode = ref('import')
-const structureMode = ref('summary')
+// C09 is intentionally a usage-only structure view.  Keep the mode in the
+// render key so cached options from an older session cannot bring trade tabs
+// back into the card after a hot reload or payload refresh.
+const structureMode = ref('usage')
 const deviationDetail = ref(false)
 const visualDensity = ref('compact')
 const sourcePopoverOpen = ref(false)
@@ -183,26 +194,67 @@ const traceDetails = ref(null)
 const traceLoading = ref(false)
 const traceError = ref('')
 const hasRenderedOption = ref(false)
+const hasEmittedRendered = ref(false)
 let traceRequestSequence = 0
 let lastRenderKey = ''
 let lastStructureKey = ''
 let clickBoundInstance = null
 let densityObserver = null
 let densityTimer = null
-const optionBuildOwner = Symbol('dashboard-option-build-owner')
 const panelTitle = computed(() => {
+  if (props.chartId === 'C09') return '用途结构'
   if (props.chartId === 'C14' && deviationDetail.value) return '布林带区间预警'
   return backendData.value?.meta?.displayTitle || chartMeta.value.title
 })
 
-const periodLabel = computed(() => filters.time === 'all'
-  ? `总览 · 全部年份 · ${selectedPeriod.value.label}`
-  : selectedPeriod.value.value === 'year'
-    ? '年度对比'
-    : `${selectedTime.value.label} · ${selectedPeriod.value.label}`)
+const timeLabel = computed(() => {
+  return filters.time === 'all' ? '总览 · 全部年份' : selectedTime.value.label
+})
 
 const backendData = computed(() => getDashboardChartPayload(props.chartId))
 const chartRevision = computed(() => getDashboardChartRevision(props.chartId))
+
+// Snapshots written before the usage-breakdown contract was added do not
+// carry `usageBreakdownAvailable`.  Detect their aggregate-only labels here so
+// the compact coverage badge agrees with the no-data state produced by the
+// chart option builder (and never says “用途数据” for a 100% total row).
+function isLegacyAggregateUsageLabel(value) {
+  const text = String(value ?? '').trim()
+  if (!text) return true
+  const normalized = text.toLowerCase().replace(/[\s._-]+/g, '')
+  if (/(?:消费总量|消费合计|总消费|总用量|用量合计|总需求|需求合计|总量|合计|总计)$/.test(text)) return true
+  if (/^(?:全球|世界|美国|中国|world|global|us|usa|unitedstates|china|0)$/.test(normalized)) return true
+  if (/^(?:total|derived)?(?:domestic)?(?:consumption|use|usage|demand)$/.test(normalized)) return true
+  if (/^(?:total|aggregate)?(?:global|world|us|usa|unitedstates|china)(?:total|aggregate)?(?:domestic)?(?:consumption|use|usage|demand)?$/.test(normalized)) return true
+  if (/(?:consumption|use|usage|demand)(?:total|aggregate)$/.test(normalized)) return true
+  return new Set([
+    'totaldomesticuse',
+    'deriveddomesticuse',
+    'domesticuse',
+    'domesticconsumption',
+    'totalconsumption',
+    'consumptiontotal',
+    'totaluse',
+    'usetotal',
+    'world',
+    'global',
+    'us',
+    'usa',
+    'unitedstates',
+    'china',
+    '0',
+    'total',
+    'aggregate',
+    'overall',
+  ]).has(normalized)
+}
+
+function isLegacyAggregateOnlyUsage(meta, rows) {
+  if (meta?.usageBreakdownAvailable != null || meta?.sectionCoverage?.usage?.breakdownAvailable != null) return false
+  if (!Array.isArray(rows) || !rows.length) return false
+  return rows.every(row => row?.aggregate !== false && isLegacyAggregateUsageLabel(row?.name))
+}
+
 const sourceDetails = computed(() => {
   const meta = traceDetails.value?.sources?.length
     ? { ...(backendData.value?.meta || {}), sources: traceDetails.value.sources }
@@ -262,6 +314,11 @@ const cacheLabel = computed(() => {
     'summary-db',
     'summary-fallback',
     'summary-refreshed',
+    'bundle-memory',
+    'bundle-summary',
+    'bundle-built',
+    'bundle-refreshed',
+    'bundle-stale',
     'disk-snapshot',
   ].includes(cache.status)) return ''
   const generatedAt = cache.generatedAt ? formatSourceDate(cache.generatedAt) : '刚刚'
@@ -316,13 +373,22 @@ const qualityIssueText = computed(() => qualityIssues.value.map(issue => {
   return scope ? `${issue.message}（${scope}）` : issue.message
 }).filter(Boolean).slice(0, 2).join('；'))
 const frequencyLabel = computed(() => {
-  const value = backendData.value?.meta?.effectiveFrequency || backendData.value?.meta?.frequency
+  const meta = backendData.value?.meta || {}
+  const value = props.chartId === 'C14' && !deviationDetail.value
+    ? meta.categoryFrequency || meta.effectiveFrequency || meta.frequency
+    : meta.effectiveFrequency || meta.frequency
   if (!value) return ''
   return value === 'monthly' ? '月频' : value === 'quarterly' ? '季度' : value === 'annual' ? '年频' : value
 })
 const scopeLabel = computed(() => {
   const value = backendData.value?.meta?.selectedScope || filters.scope
-  return { US: '美国口径', global: '全球口径', China: '中国口径', 'crop-region': '作物代表区' }[value] || '图表默认口径'
+  return {
+    US: '美国口径',
+    global: '全球口径',
+    China: '中国口径',
+    'crop-region': '作物代表区',
+    independent_sections: '气象代表区 + 全球价格',
+  }[value] || '图表默认口径'
 })
 const asOfLabel = computed(() => backendData.value?.meta?.latestAvailableDate || sourceDetails.value[0]?.dataAsOf || '')
 const stalenessLabel = computed(() => {
@@ -339,6 +405,10 @@ const coverageLabel = computed(() => {
   if (props.chartId === 'C09') {
     const sectionKey = structureMode.value === 'usage' ? 'usage' : 'trade'
     const section = meta.sectionCoverage?.[sectionKey]
+    const breakdownAvailable = section?.breakdownAvailable ?? meta.usageBreakdownAvailable
+    const legacyAggregateOnly = sectionKey === 'usage'
+      && isLegacyAggregateOnlyUsage(meta, backendData.value?.usageParts)
+    if (sectionKey === 'usage' && (breakdownAvailable === false || legacyAggregateOnly)) return '用途分类不足'
     if (section?.available) {
       const label = sectionKey === 'usage' ? '用途数据' : '贸易数据'
       const cadence = section.effectiveFrequency === 'annual' ? '年频' : section.effectiveFrequency === 'quarterly' ? '季度' : '月频'
@@ -347,7 +417,10 @@ const coverageLabel = computed(() => {
       return `${label} · ${cadence}${fallback}${measure}`
     }
   }
-  if (meta.coverage === 'frequencyFallback') return '年频替代'
+  // The homepage already shows the effective source cadence beside the
+  // time label. Keep the warning chip/source details for transparency, but
+  // avoid repeating a contradictory “月度 · 年频替代” string in every card.
+  if (meta.coverage === 'frequencyFallback') return props.homepage ? '' : '年频替代'
   if (meta.coverage === 'snapshotFallback') {
     const snapshot = meta.snapshotYear || String(meta.effectiveDataPeriod || '').slice(0, 4)
     return snapshot ? `最近真实快照（${snapshot}）` : '最近真实快照'
@@ -378,7 +451,7 @@ const offlineLabel = computed(() => {
 })
 
 function retryCurrentCharts() {
-  void loadDashboardCharts(filters, { ids: props.requestIds })
+  void loadDashboardChartBundle(filters, { ids: props.requestIds })
 }
 function formatSourceDate(value) {
   if (!value) return '—'
@@ -403,9 +476,9 @@ async function fetchFullTrace(refresh = false) {
   const sequence = ++traceRequestSequence
   traceLoading.value = true
   traceError.value = ''
-  const requestKey = `${props.chartId}|${filters.commodity}|${filters.time}|${filters.period}|${filters.scope || ''}`
+  const requestKey = `${props.chartId}|${filters.commodity}|${filters.time}|${filters.scope || ''}`
   const payload = await loadDashboardChartTrace(props.chartId, filters, { refresh })
-  const currentKey = `${props.chartId}|${filters.commodity}|${filters.time}|${filters.period}|${filters.scope || ''}`
+  const currentKey = `${props.chartId}|${filters.commodity}|${filters.time}|${filters.scope || ''}`
   if (sequence !== traceRequestSequence || requestKey !== currentKey) return
   traceLoading.value = false
   if (payload) traceDetails.value = payload
@@ -447,17 +520,17 @@ function autoSelectAvailableTab() {
     else if (rankingMode.value === 'export' && !data.exportRows?.length && data.importRows?.length) rankingMode.value = 'import'
   }
   if (props.chartId === 'C09') {
-    const available = ['summary', 'import', 'export', 'usage'].filter(mode => (
-      mode === 'summary' ? data.tradeParts?.length : mode === 'import' ? data.importRows?.length : mode === 'export' ? data.exportRows?.length : data.usageParts?.length
-    ))
-    if (available.length && !available.includes(structureMode.value)) structureMode.value = available[0]
+    // Trade totals and partner rows are retained in the backend payload for
+    // compatibility with other consumers, but this card only renders usage
+    // categories.  If usage is unavailable, structureOptions will show its
+    // explicit no-data state instead of silently switching to a trade view.
+    structureMode.value = 'usage'
   }
 }
 
 const buildChartOption = createDashboardChartOptionBuilder({
   filters,
   selectedCommodity,
-  selectedPeriod,
 })
 
 onMounted(() => {
@@ -472,24 +545,25 @@ onMounted(() => {
   }
 
   const render = () => {
-    const requestKey = dashboardRequestKey(filters, props.requestIds)
+    const requestKey = dashboardBundleRequestKey(filters, props.requestIds)
     const hasCurrentPayload = dashboardChartState.key === requestKey && Boolean(backendData.value)
     if (!hasCurrentPayload) return
 
     autoSelectAvailableTab()
     const modeKey = `${CHART_VISUAL_VERSION}|${visualDensity.value}|${rankingMode.value}|${structureMode.value}|${deviationDetail.value ? 'detail' : 'summary'}`
-    // The selected scope is part of both keys.  A commodity switch can
-    // legitimately produce the same numeric revision (or a different series
-    // name with identical values); without the scope the previous option is
-    // treated as unchanged and the old curve remains on the ECharts instance.
-    const scopeKey = `${filters.commodity}|${filters.time}|${filters.period}|${filters.scope || ''}`
+    // The selected scope is always part of the render key. A commodity switch
+    // can legitimately produce the same numeric revision, so omitting it here
+    // would skip the update and leave the previous curve on the ECharts
+    // instance. Homepage structural compatibility is decided separately from
+    // the option shape below so a compatible filter change can animate.
+    const scopeKey = `${filters.commodity}|${filters.time}|${filters.scope || ''}`
     const renderKey = `${props.chartId}|${scopeKey}|${chartRevision.value}|${modeKey}`
     if (renderKey === lastRenderKey) {
       markDashboardChartRendered(requestKey, props.chartId)
       return
     }
     // A blocked chart has a fundamentally different option shape (notably an
-    // empty series/legend). Include that state in the structure key so a
+    // empty series/legend). Include that state in the render context so a
     // normal merge cannot retain legends from the previous commodity or
     // frequency.
     const coverage = backendData.value?.meta?.coverage || ''
@@ -497,37 +571,47 @@ onMounted(() => {
       ? coverage
       : ''
     const blockedQuality = qualityStatus.value === 'invalid' ? 'invalid' : ''
-    const structureKey = `${props.chartId}|${scopeKey}|${visualDensity.value}|${props.chartId === 'C09' ? structureMode.value : ''}|${props.chartId === 'C14' ? deviationDetail.value : ''}|${blockedCoverage}|${blockedQuality}`
+    // Homepage filters normally keep the same visual option shape. Do not put
+    // commodity/year/period into its structural key: those are the numeric
+    // updates that should be interpolated. Detail/workbench cards retain the
+    // previous scope-sensitive behavior.
+    const renderContextKey = `${props.chartId}|${props.homepage ? '' : scopeKey}|${visualDensity.value}|${props.chartId === 'C09' ? structureMode.value : ''}|${props.chartId === 'C14' ? deviationDetail.value : ''}|${blockedCoverage}|${blockedQuality}`
     const firstRender = !hasRenderedOption.value
+    lastRenderKey = renderKey
+    const optionCacheKey = `${renderKey}|${renderContextKey}`
+    const optionBuildStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now()
+    const nextOption = getCachedDashboardOption(optionCacheKey, () => {
+      const option = buildChartOption(props.chartId, selectedData(), {
+        rankingMode: rankingMode.value,
+        structureMode: structureMode.value,
+        deviationDetail: deviationDetail.value,
+        visualDensity: visualDensity.value,
+      })
+      return optimizeDashboardChartOption(enhanceChartText(option), props.chartId)
+    })
+    const optionStructureKey = props.homepage ? chartOptionStructureSignature(nextOption) : ''
+    const structureKey = props.homepage
+      ? `${renderContextKey}|${optionStructureKey}`
+      : renderContextKey
     const replaceStructure = firstRender || structureKey !== lastStructureKey
     hasRenderedOption.value = true
-    lastRenderKey = renderKey
     lastStructureKey = structureKey
-    const optionCacheKey = `${renderKey}|${structureKey}`
-    void enqueueChartUpdate(optionBuildOwner, () => {
-      const optionBuildStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
-        ? performance.now()
-        : Date.now()
-      const nextOption = getCachedDashboardOption(optionCacheKey, () => {
-        const option = buildChartOption(props.chartId, selectedData(), {
-          rankingMode: rankingMode.value,
-          structureMode: structureMode.value,
-          deviationDetail: deviationDetail.value,
-          visualDensity: visualDensity.value,
-        })
-        return optimizeDashboardChartOption(enhanceChartText(option), props.chartId)
-      })
-      const optionBuildFinishedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
-        ? performance.now()
-        : Date.now()
-      const optionBuildMs = optionBuildFinishedAt - optionBuildStartedAt
-      // Keep the transition short enough for a dashboard card while honoring
-      // the system-level reduced-motion preference. Reapply the values here
-      // because the cached option object is shared by later renders.
-      const prefersReducedMotion = typeof window !== 'undefined'
-        && typeof window.matchMedia === 'function'
-        && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      const animateTransition = chartAnimationEnabled({ prefersReducedMotion, structuralChange: replaceStructure })
+    const optionBuildFinishedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now()
+    const optionBuildMs = optionBuildFinishedAt - optionBuildStartedAt
+    // Keep the transition short enough for a dashboard card while honoring
+    // the system-level reduced-motion preference. Reapply the values here
+    // because the cached option object is shared by later renders.
+    const prefersReducedMotion = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const animateTransition = chartAnimationEnabled({ prefersReducedMotion, structuralChange: replaceStructure })
+    if (props.homepage) {
+      configureDashboardChartAnimation(nextOption, { enabled: animateTransition, duration: 180 })
+    } else {
       nextOption.animation = animateTransition
       nextOption.animationDuration = animateTransition
         ? Math.min(Math.max(Number(nextOption.animationDuration) || 220, 120), 240)
@@ -535,29 +619,32 @@ onMounted(() => {
       nextOption.animationDurationUpdate = animateTransition
         ? Math.min(Math.max(Number(nextOption.animationDurationUpdate) || 140, 80), 180)
         : 0
-      const renderStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
-        ? performance.now()
-        : Date.now()
-      const replaceMerge = nextOption.dataset ? ['dataset'] : []
-      const incrementalOptions = { notMerge: false, lazyUpdate: true, silent: true }
-      if (replaceMerge.length) incrementalOptions.replaceMerge = replaceMerge
-      void setOption(nextOption, replaceStructure
-        ? { notMerge: true, lazyUpdate: !firstRender, silent: true }
-        : incrementalOptions)
-        .then((instance) => {
-          if (!instance) return
-          if (clickBoundInstance !== instance) {
-            if (clickBoundInstance) clickBoundInstance.off('click', handleChartClick)
-            instance.on('click', handleChartClick)
-            clickBoundInstance = instance
-          }
-          const renderFinishedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
-            ? performance.now()
-            : Date.now()
-          markDashboardChartRendered(requestKey, props.chartId, renderFinishedAt - renderStartedAt, { buildMs: optionBuildMs })
-        })
-      return null
-    })
+    }
+    const renderStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now()
+    const replaceMerge = nextOption.dataset ? ['dataset'] : []
+    const incrementalOptions = { notMerge: false, lazyUpdate: true, silent: true }
+    if (replaceMerge.length) incrementalOptions.replaceMerge = replaceMerge
+    void setOption(nextOption, replaceStructure
+      ? { notMerge: true, lazyUpdate: !firstRender, silent: true }
+      : incrementalOptions)
+      .then((instance) => {
+        if (!instance) return
+        if (clickBoundInstance !== instance) {
+          if (clickBoundInstance) clickBoundInstance.off('click', handleChartClick)
+          instance.on('click', handleChartClick)
+          clickBoundInstance = instance
+        }
+        const renderFinishedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now()
+        markDashboardChartRendered(requestKey, props.chartId, renderFinishedAt - renderStartedAt, { buildMs: optionBuildMs })
+        if (!hasEmittedRendered.value) {
+          hasEmittedRendered.value = true
+          emit('rendered')
+        }
+      })
   }
 
   // A payload may already be available from the client/session cache.  Draw
@@ -569,7 +656,6 @@ onMounted(() => {
     props.chartId,
     filters.commodity,
     filters.time,
-    filters.period,
     filters.scope,
     visualDensity.value,
     rankingMode.value,
@@ -578,7 +664,7 @@ onMounted(() => {
     chartRevision.value,
     dashboardChartState.key,
   ], render)
-  watch(() => [props.chartId, filters.time, filters.commodity, filters.period, filters.scope], () => {
+  watch(() => [props.chartId, filters.time, filters.commodity, filters.scope], () => {
     traceRequestSequence += 1
     traceDetails.value = null
     traceLoading.value = false
@@ -621,7 +707,6 @@ function handleChartClick() {
 
 onUnmounted(() => {
   traceRequestSequence += 1
-  cancelChartUpdates(optionBuildOwner)
   densityObserver?.disconnect()
   if (densityTimer !== null) window.clearTimeout(densityTimer)
   if (clickBoundInstance && !(typeof clickBoundInstance.isDisposed === 'function' && clickBoundInstance.isDisposed())) {

@@ -21,7 +21,7 @@ const CHART_REQUIREMENTS = Object.freeze({
   C05: { all: [['imports', 'exports']] },
   C06: { all: [['supply', 'demand', 'inventory']] },
   C07: { all: [['trade_flow']] },
-  C09: { any: [['trade_flow'], ['usage']] },
+  C09: { all: [['usage']] },
   C10: { all: [['price', 'imports', 'exports']] },
   C11: { all: [['price', 'inventory', 'imports']] },
   C12: { all: [['portfolio_price']] },

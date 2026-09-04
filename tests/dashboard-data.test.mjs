@@ -2,20 +2,33 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   clearDashboardChartCache,
+  cancelDashboardPrefetches,
   dashboardChartState,
   getDashboardChartPayload,
   getDashboardChartRevision,
+  loadDashboardChartBundle,
+  selectDashboardChartWindow,
+  prefetchDashboardChartBundle,
+  scheduleDashboardBundlePrefetch,
   loadDashboardChartTrace,
   loadDashboardCharts,
+  scheduleDashboardCommodityPrefetch,
   prefetchDashboardCharts,
 } from '../src/state/dashboardChartData.js'
-import { fetchDashboardChartRecords } from '../src/api/dashboardApi.js'
+import { dashboardBundleRequestKey, fetchDashboardChartRecords } from '../src/api/dashboardApi.js'
 import { createDashboardChartOptionBuilder } from '../src/charts/dashboardChartOptions.js'
-import { chartAnimationEnabled, enhanceChartText, resolveChartDensity, resolveStableChartDensity, validValueStats } from '../src/charts/dashboardChartData.js'
+import { chartAnimationEnabled, enhanceChartAccessibility, enhanceChartText, resolveChartDensity, resolveStableChartDensity, validValueStats } from '../src/charts/dashboardChartData.js'
 import { optimizeDashboardChartOption } from '../src/utils/chartOptionOptimization.js'
 import { aggregateSeries, getSeries, getYearSlice, rollingStats } from '../src/mock/commoditySeries.js'
+import { CHART_REGISTRY, dashboardSnapshotChartIds } from '../src/state/dashboardLayout.js'
 
 const ALL_CHART_IDS = ['C01', 'C02', 'C04', 'C05', 'C06', 'C07', 'C09', 'C10', 'C11', 'C12', 'C13', 'C14', 'C15', 'C16', 'C17', 'C18']
+
+test('dashboard snapshot ids are the immutable complete chart registry', () => {
+  assert.equal(Object.isFrozen(dashboardSnapshotChartIds), true)
+  assert.deepEqual(dashboardSnapshotChartIds, CHART_REGISTRY.map(chart => chart.id))
+  assert.deepEqual(dashboardSnapshotChartIds, ALL_CHART_IDS)
+})
 
 function assertDisplayOption(option, chartId, density) {
   const visit = (value, path = 'option') => {
@@ -107,6 +120,40 @@ test('dashboard chart requests are shared for identical filters', async () => {
     assert.equal(requests.length, 1)
     assert.ok(results.every(payload => payload === results[0]))
     assert.equal(dashboardChartState.data.status, 'demo')
+  } finally {
+    globalThis.fetch = previousFetch
+    clearDashboardChartCache()
+  }
+})
+
+test('a chart outside the visible layout renders from the current full snapshot without another request', async () => {
+  const previousFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    return {
+      ok: true,
+      async json() {
+        return {
+          status: 'mysql',
+          charts: Object.fromEntries(dashboardSnapshotChartIds.map(chartId => [
+            chartId,
+            { revision: `full-${chartId}`, values: [chartId] },
+          ])),
+        }
+      },
+    }
+  }
+
+  try {
+    clearDashboardChartCache()
+    const filters = { commodity: 'corn', time: '2025', period: 'month' }
+    await loadDashboardCharts(filters, { ids: dashboardSnapshotChartIds })
+    assert.equal(requests.length, 1)
+    assert.equal(new URL(requests[0], 'http://test').searchParams.get('ids'), dashboardSnapshotChartIds.join(','))
+    assert.deepEqual(getDashboardChartPayload('C18').values, ['C18'])
+    await loadDashboardCharts(filters, { ids: dashboardSnapshotChartIds })
+    assert.equal(requests.length, 1)
   } finally {
     globalThis.fetch = previousFetch
     clearDashboardChartCache()
@@ -270,6 +317,192 @@ test('active chart loads reuse an in-flight prefetch without changing state duri
   }
 })
 
+test('selected prefetch survives selection cancellation and is promoted without a duplicate request', async () => {
+  const previousFetch = globalThis.fetch
+  const requests = []
+  let resolveResponse
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    await new Promise(resolve => { resolveResponse = resolve })
+    return {
+      ok: true,
+      async json() {
+        return { charts: { C01: { values: [2026], meta: { source: 'mysql' } } } }
+      },
+    }
+  }
+
+  try {
+    clearDashboardChartCache()
+    const filters = { commodity: 'corn', time: '2026', period: 'month' }
+    const prefetched = prefetchDashboardCharts(filters, { ids: ['C01'] })
+    const key = 'corn|2026|month|C01'
+    cancelDashboardPrefetches({ preserveKey: key })
+    const active = loadDashboardCharts(filters, { ids: ['C01'] })
+    assert.equal(requests.length, 1)
+    resolveResponse()
+    await Promise.all([prefetched, active])
+    assert.deepEqual(dashboardChartState.data.charts.C01.values, [2026])
+  } finally {
+    globalThis.fetch = previousFetch
+    clearDashboardChartCache()
+  }
+})
+
+test('commodity bundle loads all years once and year selection stays local', async () => {
+  const previousFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => '' },
+      async json() {
+        return {
+          query: { commodity: 'corn', period: 'month', chartIds: ['C01'] },
+          availableYears: ['2025', '2026', 'all'],
+          windows: {
+            '2025': { query: { commodity: 'corn', year: '2025', period: 'month' }, charts: { C01: { values: [2025], meta: { coverage: 'complete' } } }, warnings: [] },
+            '2026': { query: { commodity: 'corn', year: '2026', period: 'month' }, charts: { C01: { values: [2026], meta: { coverage: 'complete' } } }, warnings: [] },
+            all: { query: { commodity: 'corn', year: 'all', period: 'month' }, charts: { C01: { values: [1, 2], meta: { coverage: 'complete' } } }, warnings: [] },
+          },
+          cache: { status: 'bundle-summary' },
+        }
+      },
+    }
+  }
+  try {
+    clearDashboardChartCache()
+    const filters = { commodity: 'corn', time: '2025', period: 'month' }
+    await loadDashboardChartBundle(filters, { ids: ['C01'] })
+    assert.equal(requests.length, 1)
+    assert.match(requests[0], /\/api\/dashboard\/charts\/bundle\?/)
+    assert.doesNotMatch(requests[0], /(?:year|time)=/)
+    assert.equal(getDashboardChartPayload('C01').values[0], 2025)
+
+    filters.time = '2026'
+    assert.equal(selectDashboardChartWindow(filters, { ids: ['C01'] }).charts.C01.values[0], 2026)
+    assert.equal(requests.length, 1)
+    filters.time = 'all'
+    selectDashboardChartWindow(filters, { ids: ['C01'] })
+    assert.equal(requests.length, 1)
+    assert.equal(dashboardBundleRequestKey({ ...filters, time: '2025' }, ['C01']), dashboardBundleRequestKey({ ...filters, time: '2026' }, ['C01']))
+  } finally {
+    globalThis.fetch = previousFetch
+    clearDashboardChartCache()
+  }
+})
+
+test('bundle prefetch is promoted by the formal load without a second request', async () => {
+  const previousFetch = globalThis.fetch
+  const requests = []
+  let resolveResponse
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    await new Promise(resolve => { resolveResponse = resolve })
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => '' },
+      async json() {
+        return { availableYears: ['2026', 'all'], windows: {
+          '2026': { charts: { C01: { values: [1], meta: { coverage: 'complete' } } }, warnings: [] },
+          all: { charts: { C01: { values: [2], meta: { coverage: 'complete' } } }, warnings: [] },
+        } }
+      },
+    }
+  }
+  try {
+    clearDashboardChartCache()
+    const filters = { commodity: 'soybean', time: '2026', period: 'quarter' }
+    const prefetched = prefetchDashboardChartBundle(filters, { ids: ['C01'] })
+    const active = loadDashboardChartBundle(filters, { ids: ['C01'] })
+    assert.equal(requests.length, 1)
+    resolveResponse()
+    await Promise.all([prefetched, active])
+    assert.equal(requests.length, 1)
+    assert.equal(getDashboardChartPayload('C01').values[0], 1)
+  } finally {
+    globalThis.fetch = previousFetch
+    clearDashboardChartCache()
+  }
+})
+
+test('commodity warm-up queues every remaining year and frequency without changing the active snapshot', async () => {
+  const previousFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url), 'http://test')
+    requests.push({
+      commodity: parsed.searchParams.get('commodity'),
+      year: parsed.searchParams.get('year'),
+      period: parsed.searchParams.get('period'),
+    })
+    return {
+      ok: true,
+      async json() {
+        const key = `${parsed.searchParams.get('commodity')}|${parsed.searchParams.get('year')}|${parsed.searchParams.get('period')}`
+        return { charts: { C01: { revision: key, values: [1] } } }
+      },
+    }
+  }
+
+  try {
+    clearDashboardChartCache()
+    const result = await scheduleDashboardCommodityPrefetch({
+      commodity: 'soybean',
+      time: '2026',
+      period: 'month',
+    }, {
+      ids: ['C01'],
+      years: ['2025', '2026'],
+      periods: ['month', 'quarter'],
+      delay: 0,
+    })
+    assert.deepEqual(result, { status: 'completed', total: 3, completed: 3, failed: 0 })
+    assert.equal(requests.length, 3)
+    assert.deepEqual(requests.map(item => `${item.year}|${item.period}`), [
+      '2026|quarter',
+      '2025|month',
+      '2025|quarter',
+    ])
+    assert.equal(dashboardChartState.data, null)
+  } finally {
+    globalThis.fetch = previousFetch
+    clearDashboardChartCache()
+  }
+})
+
+test('a newer commodity warm-up cancels queued windows from the previous commodity', async () => {
+  const previousFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url), 'http://test')
+    requests.push(`${parsed.searchParams.get('commodity')}|${parsed.searchParams.get('year')}|${parsed.searchParams.get('period')}`)
+    return {
+      ok: true,
+      async json() { return { charts: { C01: { values: [1] } } } },
+    }
+  }
+
+  try {
+    clearDashboardChartCache()
+    const previous = scheduleDashboardCommodityPrefetch({ commodity: 'soybean', time: '2026', period: 'month' }, {
+      ids: ['C01'], years: ['2025'], periods: ['month'], delay: 100,
+    })
+    const current = scheduleDashboardCommodityPrefetch({ commodity: 'corn', time: '2026', period: 'month' }, {
+      ids: ['C01'], years: ['2025'], periods: ['month'], delay: 0,
+    })
+    assert.equal((await previous).status, 'cancelled')
+    assert.equal((await current).status, 'completed')
+    assert.deepEqual(requests, ['corn|2025|month'])
+  } finally {
+    globalThis.fetch = previousFetch
+    clearDashboardChartCache()
+  }
+})
+
 test('fresh client snapshots revalidate in the background with a conditional request', async () => {
   const previousFetch = globalThis.fetch
   const previousNow = Date.now
@@ -299,7 +532,17 @@ test('fresh client snapshots revalidate in the background with a conditional req
     clearDashboardChartCache()
     const filters = { commodity: 'corn', time: '2025', period: 'month' }
     await loadDashboardCharts(filters, { ids: ['C01'] })
-    logicalNow += 31 * 1000
+    // The homepage keeps a warm client snapshot for 15 minutes.  A revisit
+    // before the five-minute revalidation threshold must not issue a request.
+    logicalNow += 4 * 60 * 1000
+    const stillFresh = await loadDashboardCharts(filters, { ids: ['C01'] })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(stillFresh.charts.C01.values[0], 1)
+    assert.equal(requests.length, 1)
+
+    // Once the revalidation threshold is reached, the cached chart remains
+    // immediately usable while one conditional request runs in the background.
+    logicalNow += 60 * 1000
     const cached = await loadDashboardCharts(filters, { ids: ['C01'] })
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.equal(cached.charts.C01.values[0], 1)
@@ -626,6 +869,44 @@ test('global trade summaries keep absolute units and unique sankey labels', () =
   assert.deepEqual(sankey.series[0].links.map(item => item.value), [100, 20])
 })
 
+test('severely imbalanced backend sankey sides use independent visual scales without changing tooltip values', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2026', commodity: 'corn', period: 'month' },
+    selectedCommodity: { value: { value: 'corn', label: '玉米' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries,
+    getYearSlice,
+    aggregateSeries,
+    rollingStats,
+  })
+  const option = builder('C13', {
+    meta: { coverage: 'direct' },
+    topN: 6,
+    directionTotals: { imports: 1000, exports: 10 },
+    nodes: [
+      { name: '来源·甲', displayName: '甲', depth: 0 },
+      { name: '商品·corn', displayName: '玉米', depth: 1 },
+      { name: '去向·乙', displayName: '乙', depth: 2 },
+    ],
+    links: [
+      { source: '来源·甲', target: '商品·corn', value: 1000 },
+      { source: '商品·corn', target: '去向·乙', value: 10 },
+    ],
+    unit: 'metric_ton',
+  })
+  const renderedLinks = option.series[0].links
+  assert.deepEqual(renderedLinks.map(link => link.value), [100, 100])
+  assert.deepEqual(renderedLinks.map(link => link.rawValue), [1000, 10])
+  assert.deepEqual(option.series[0].data.map(node => node.value), [100, 100, 100])
+  assert.match(option.graphic[0].style.text, /双侧独立比例化/)
+  const edgeTooltip = option.tooltip.formatter({
+    dataType: 'edge',
+    data: renderedLinks[0],
+  })
+  assert.match(edgeTooltip, /1,000/)
+  assert.match(edgeTooltip, /100\.0%/)
+})
+
 test('chart density changes only at compact, standard and expanded breakpoints', () => {
   assert.equal(resolveChartDensity({ width: 320, height: 210 }), 'compact')
   assert.equal(resolveChartDensity({ width: 420, height: 240 }), 'standard')
@@ -674,6 +955,46 @@ test('C09 renders every supplied category at every visual density', () => {
   }
 })
 
+test('C09 does not render aggregate-only usage totals as a fake 100% breakdown', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2025', commodity: 'crude_oil', period: 'month' },
+    selectedCommodity: { value: { value: 'crude_oil', label: '原油' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  for (const name of ['美国消费总量', '全球消费总量', 'Total domestic use', 'Derived domestic use', 'US', 'WORLD', 'Total', 'United States total', 'Total US']) {
+    const option = builder('C09', {
+      importRows: [],
+      exportRows: [],
+      tradeParts: [],
+      usageParts: [{ name, value: 100 }],
+      unit: '%',
+      meta: { coverage: 'available' },
+    }, { structureMode: 'usage', visualDensity: 'standard' })
+    assert.deepEqual(option.series, [], name)
+    assert.match(option.title.text, /暂无可计算用途结构|消费总量|用途分类/, name)
+  }
+})
+
+test('C09 excludes an aggregate usage row when an older snapshot mixes it with categories', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2025', commodity: 'corn', period: 'year' },
+    selectedCommodity: { value: { value: 'corn', label: '玉米' } },
+    selectedPeriod: { value: { value: 'year' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C09', {
+    usageParts: [
+      { name: 'Total domestic use', value: 100 },
+      { name: '饲料及损耗', value: 70 },
+      { name: '食品、种用及工业消费', value: 30 },
+    ],
+    importRows: [], exportRows: [], tradeParts: [], unit: '%',
+    meta: { coverage: 'available' },
+  }, { structureMode: 'usage', visualDensity: 'compact' })
+  assert.deepEqual(option.series[0].data.map(item => item.name), ['饲料及损耗', '食品、种用及工业消费'])
+})
+
 test('C17 renders real months as a one-row heatmap and keeps missing scores explicit', () => {
   const builder = createDashboardChartOptionBuilder({
     filters: { time: '2025', commodity: 'corn', period: 'month' },
@@ -693,6 +1014,21 @@ test('C17 renders real months as a one-row heatmap and keeps missing scores expl
   assert.match(option.title.text, /真实月份/)
 })
 
+test('C17 samples dense overview cell labels instead of overlapping every month', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '总览', commodity: 'iron_ore', period: 'month' },
+    selectedCommodity: { value: { value: 'iron_ore', label: '铁矿石' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const calendar = Array.from({ length: 79 }, (_, index) => [`${2020 + Math.floor(index / 12)}.${String(index % 12 + 1).padStart(2, '0')}`, index % 3 - 1])
+  const option = builder('C17', { calendar, unit: 'Z-score', meta: { coverage: 'complete' } }, { visualDensity: 'standard' })
+  const formatter = option.series[0].label.formatter
+  assert.notEqual(formatter({ dataIndex: 0, value: option.series[0].data[0] }), '')
+  assert.equal(formatter({ dataIndex: 1, value: option.series[0].data[1] }), '')
+  assert.notEqual(formatter({ dataIndex: option.series[0].data.length - 1, value: option.series[0].data.at(-1) }), '')
+})
+
 test('compact C07 limits ranking labels to Top5 while expanded keeps the full list', () => {
   const builder = createDashboardChartOptionBuilder({
     filters: { time: '2025', commodity: 'corn', period: 'month' },
@@ -707,7 +1043,7 @@ test('compact C07 limits ranking labels to Top5 while expanded keeps the full li
   assert.equal(expanded.series[0].data.length, 10)
 })
 
-test('C12 renders a traceable latest-period waterfall at every density', () => {
+test('C12 renders only the fixed-base index trend at every density', () => {
   const builder = createDashboardChartOptionBuilder({
     filters: { time: '2025', commodity: 'corn', period: 'month' },
     selectedCommodity: { value: { value: 'corn', label: '玉米' } },
@@ -717,12 +1053,13 @@ test('C12 renders a traceable latest-period waterfall at every density', () => {
   const payload = { dates: ['2025.01', '2025.02'], values: [100, 102], index: [100, 102], selectedCommodityIndex: [108, 112], energyContribution: [0, 0.5], metalsContribution: [0, 0.3], agricultureContribution: [0, 0.2], unit: '基期=100' }
   const compact = builder('C12', payload, { visualDensity: 'compact' })
   const expanded = builder('C12', payload, { visualDensity: 'expanded' })
-  assert.equal(compact.series.length, 4)
-  assert.equal(expanded.series.length, 4)
+  assert.equal(compact.series.length, 2)
+  assert.equal(expanded.series.length, 2)
   assert.equal(compact.series[1].name, '玉米定基')
   assert.deepEqual(compact.series[1].data, [108, 112])
-  assert.equal(compact.series[3].type, 'bar')
-  assert.deepEqual(compact.xAxis[1].data, ['上期', '能源', '金属', '农产品', '本期'])
+  assert.ok(compact.series.every(series => series.type === 'line'))
+  assert.deepEqual(compact.xAxis.data, ['2025.01', '2025.02'])
+  assert.equal(compact.legend.data.includes('本期贡献'), false)
 })
 
 test('plan-specific chart payloads select the revised visual forms', () => {
@@ -785,10 +1122,70 @@ test('plan-specific chart payloads select the revised visual forms', () => {
   assert.equal(transmission.series.find(item => item.name === '玉米定基').lineStyle.type, 'dashed')
   assert.equal(transmission.series.find(item => item.name === '能源指数').yAxisIndex, 0)
   assert.equal(transmission.series.find(item => item.name === '食品指数').yAxisIndex, 0)
+  assert.equal(transmission.legend.orient, 'vertical')
+  assert.equal(transmission.legend.formatter('玉米定基'), '玉米定基')
+  assert.ok(transmission.grid[0].top >= 76)
 
   const weather = builder('C16', { dates, temperatureZ: [0.5, -1.8, 1.2], precipitationZ: [0.2, -2.1, 0.4], price: [100, 98, 104], cropLabel: '玉米', cropUnit: 'USD/ton', extremeCount: 1 })
   assert.equal(weather.grid.length, 2)
   assert.deepEqual(weather.series.map(item => item.xAxisIndex), [0, 0, 1])
+})
+
+test('C14 explains insufficient same-frequency history instead of listing deviation as missing', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2020', commodity: 'iron_ore', period: 'year' },
+    selectedCommodity: { value: { value: 'iron_ore', label: '铁矿石' } },
+    selectedPeriod: { value: { value: 'year' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C14', {
+    dates: ['2020'],
+    values: [82.25],
+    z: [null],
+    inventoryZ: [null],
+    importsZ: [null],
+    balanceZ: [null],
+    ma: [null],
+    upper: [null],
+    lower: [null],
+    meta: {
+      coverage: 'snapshotFallback',
+      sampleCount: 1,
+      method: { minSamples: 12 },
+      recommendedAlternative: 'C01 价格趋势',
+    },
+  })
+  assert.equal(option.series.length, 0)
+  assert.match(option.title.text, /暂无可计算偏离度/)
+  assert.match(option.title.text, /至少 12 个历史样本基线/)
+  assert.match(option.title.text, /可替代：C01 价格趋势/)
+  assert.doesNotMatch(option.title.text, /缺失：deviation/)
+})
+
+test('C14 renders a category-only partial ranking without a time-series date axis', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2026', commodity: 'iron_ore', period: 'month' },
+    selectedCommodity: { value: { value: 'iron_ore', label: '铁矿石' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C14', {
+    dates: [],
+    values: [],
+    categoryRows: [
+      { id: 'crude_oil', name: '原油', z: 0.6, zDate: '2026.07' },
+      { id: 'natural_gas', name: '天然气', z: -0.4, zDate: '2026.07' },
+    ],
+    meta: {
+      coverage: 'partial',
+      categoryFrequency: 'monthly',
+      selectedCommodity: 'iron_ore',
+      excludedCategories: ['soybean', 'corn', 'iron_ore'],
+    },
+  })
+  assert.deepEqual(option.series.map(item => item.type), ['bar', 'scatter'])
+  assert.deepEqual(option.yAxis.data, ['天然气', '原油'])
+  assert.equal(option.title.text, '最新可得 Z-score · 点击查看历史布林带')
 })
 
 test('C18 refuses to manufacture pressure values when backend components are missing', () => {
@@ -823,6 +1220,77 @@ test('C18 renders available supply pressure while labeling insufficient inventor
   assert.match(option.title.text, /库存历史不足/)
 })
 
+test('C18 keeps a supply-only gauge visible when the composite lacks inventory history', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2021', commodity: 'natural_gas', period: 'month' },
+    selectedCommodity: { value: { value: 'natural_gas', label: '天然气' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C18', {
+    dates: ['2021.01', '2021.02'],
+    values: [null, null],
+    composite: [null, null],
+    supplyGap: [45.9016, 100],
+    supplyGapRate: [6.8852, 16.1025],
+    inventoryPressure: [null, null],
+    inventoryZ: [null, null],
+    meta: { coverage: 'partial', isPartial: true },
+  })
+  assert.deepEqual(option.series.slice(0, 1).map(item => item.name), ['供需压力'])
+  assert.equal(option.series.filter(item => item.type === 'gauge').length, 1)
+  assert.match(option.title.text, /供需压力/)
+  assert.match(option.title.text, /库存历史不足/)
+  assert.ok(!option.series.some(item => item.name === '综合压力'))
+})
+
+test('C18 explains a capped raw gap and keeps the threshold legend outside the trend plot', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2020', commodity: 'crude_oil', period: 'month' },
+    selectedCommodity: { value: { value: 'crude_oil', label: '原油' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C18', {
+    dates: ['2020.11', '2020.12'],
+    values: [null, null],
+    composite: [null, null],
+    supplyGap: [100, 100],
+    supplyGapRate: [20.5, 20.9],
+    supplyGapScoreMethod: ['relative_gap', 'relative_gap'],
+    inventoryPressure: [null, null],
+    inventoryZ: [null, null],
+    meta: {
+      coverage: 'partial',
+      method: { shortageCap: 0.15, gapRateBasis: 'supply_minus_demand' },
+    },
+  })
+  assert.match(option.title.text, /上限（缺口≥15%）/)
+  assert.match(option.title.text, /库存历史不足/)
+  assert.match(option.title.text, /供需缺口估算/)
+  assert.equal(option.graphic[1].top, '60%')
+  assert.equal(option.graphic[2].bottom, 10)
+  assert.match(option.tooltip.formatter({ name: '供需压力', value: 100 }), /供需缺口率/)
+})
+
+test('C18 explains an unavailable pressure baseline instead of listing raw metrics as missing', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2020', commodity: 'corn', period: 'month' },
+    selectedCommodity: { value: { value: 'corn', label: '玉米' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C18', {
+    dates: [], values: [], composite: [], supplyGap: [], inventoryPressure: [],
+    meta: { coverage: 'frequencyMismatch', recommendedAlternative: 'C06 供需平衡' },
+  })
+  assert.equal(option.series.length, 0)
+  assert.match(option.title.text, /暂无可计算压力/)
+  assert.match(option.title.text, /此前同频基准/)
+  assert.match(option.title.text, /可替代：C06 供需平衡/)
+  assert.doesNotMatch(option.title.text, /缺失：demand/)
+})
+
 test('C18 keeps exact zero and one-hundred pressure values visible at every density', () => {
   const builder = createDashboardChartOptionBuilder({
     filters: { time: '2025', commodity: 'corn', period: 'month' },
@@ -846,7 +1314,7 @@ test('C18 keeps exact zero and one-hundred pressure values visible at every dens
   }
 })
 
-test('C12 keeps missing contribution inputs explicit without leaking NaN or Infinity', () => {
+test('C12 does not require hidden contribution inputs or leak NaN/Infinity', () => {
   const builder = createDashboardChartOptionBuilder({
     filters: { time: '2025', commodity: 'corn', period: 'month' },
     selectedCommodity: { value: { value: 'corn', label: '玉米' } },
@@ -857,7 +1325,7 @@ test('C12 keeps missing contribution inputs explicit without leaking NaN or Infi
     dates: ['2025.01', '2025.02', '2025.03'],
     values: [100, 102, 103], index: [100, 102, 103],
     energyContribution: [0, null, 1], metalsContribution: [0, Number.NaN, 0.5], agricultureContribution: [0, 0.4, null],
-    unit: '基期=100',
+    meta: { coverage: 'direct' }, unit: '基期=100',
   }, { visualDensity: 'expanded' })
   const visit = (value, path = 'option') => {
     if (typeof value === 'number') {
@@ -874,12 +1342,32 @@ test('C12 keeps missing contribution inputs explicit without leaking NaN or Infi
   }
   visit(option)
   assert.doesNotMatch(option.aria.label.description, /NaN|Infinity/)
-  const contributionLabels = option.series[2].label.formatter
-  assert.equal(contributionLabels({ dataIndex: 1 }), '—')
-  assert.equal(contributionLabels({ dataIndex: 2 }), '—')
+  assert.ok(option.series.every(series => series.type === 'line'))
 })
 
-test('C12 preserves zero, positive and negative latest contributions in the waterfall', () => {
+test('chart accessibility labels describe sparse points as 无数据 instead of NaN', () => {
+  const option = enhanceChartAccessibility({
+    title: { text: '年度压力趋势' },
+    aria: { enabled: true },
+    series: [
+      { name: '供需压力', type: 'line', data: [12.3456789, null, ['2021.02', 0, null], { name: '2022.01', value: null }] },
+    ],
+  })
+  assert.match(option.aria.label.description, /年度压力趋势/)
+  assert.match(option.aria.label.description, /无数据/)
+  assert.doesNotMatch(option.aria.label.description, /NaN|Infinity|undefined|null/)
+  assert.doesNotMatch(option.aria.label.description, /\[object Object\]/)
+})
+
+test('chart accessibility preserves custom descriptions while sanitizing non-finite text', () => {
+  const option = enhanceChartAccessibility({
+    aria: { enabled: true, label: { description: '当前值 NaN，上一期 Infinity' } },
+    series: [{ name: '指数', type: 'line', data: [100] }],
+  })
+  assert.equal(option.aria.label.description, '当前值 无数据，上一期 无数据')
+})
+
+test('C12 ignores contribution arrays in the trend-only overview', () => {
   const builder = createDashboardChartOptionBuilder({
     filters: { time: '2025', commodity: 'corn', period: 'month' },
     selectedCommodity: { value: { value: 'corn', label: '玉米' } },
@@ -891,11 +1379,9 @@ test('C12 preserves zero, positive and negative latest contributions in the wate
     energyContribution: [0, 0], metalsContribution: [0, -0.5], agricultureContribution: [0, 0.5],
     unit: '基期=100',
   }, { visualDensity: 'standard' })
-  const format = option.series[2].label.formatter
-  assert.equal(format({ dataIndex: 1 }), '+0.0')
-  assert.equal(format({ dataIndex: 2 }), '-0.5')
-  assert.equal(format({ dataIndex: 3 }), '+0.5')
-  assert.equal(option.series[2].data[2].itemStyle.color, '#448aff')
+  assert.equal(option.series.length, 1)
+  assert.ok(option.series.every(series => series.type === 'line'))
+  assert.equal(option.legend.data.includes('本期贡献'), false)
 })
 
 test('C10 suppresses regression conclusions when fewer than three aligned points exist', () => {
@@ -932,6 +1418,23 @@ test('expanded C07 and C11 add same-data comparison layers with stable ids', () 
   }, { visualDensity: 'expanded' }), 'C11')
   assert.deepEqual(radar.series.map(series => series.type), ['radar', 'bar'])
   assert.ok(radar.series.every(series => series.id))
+})
+
+test('partial C11 risk vectors remain drawable when cadence is warned', () => {
+  const builder = createDashboardChartOptionBuilder({
+    filters: { time: '2025', commodity: 'corn', period: 'month' },
+    selectedCommodity: { value: { value: 'corn', label: '玉米' } },
+    selectedPeriod: { value: { value: 'month' } },
+    getSeries, getYearSlice, aggregateSeries, rollingStats,
+  })
+  const option = builder('C11', {
+    meta: { coverage: 'frequencyMismatch', qualityStatus: 'warning', visualForm: 'metricCards' },
+    indicators: ['异常波动', '价格压力', '来源集中', '外部扰动', '库存脆弱', '传导风险'],
+    riskValues: [25, 40, null, null, null, null],
+    previous: [20, 35, null, null, null, null],
+  }, { visualDensity: 'standard' })
+  assert.equal(option.series.length, 1)
+  assert.equal(option.series[0].type, 'bar')
 })
 
 test('time-series tooltip explicitly labels a missing observation', () => {

@@ -116,6 +116,17 @@ function buildQuery({ commodity = 'corn', time = String(DEFAULT_YEAR), period = 
   return params.toString()
 }
 
+function buildBundleQuery({ commodity = 'corn', period = 'month', ids, refresh = false, scope } = {}) {
+  const params = new URLSearchParams({
+    commodity,
+    period,
+  })
+  if (Array.isArray(ids) && ids.length) params.set('ids', ids.join(','))
+  if (refresh) params.set('refresh', 'true')
+  if (scope) params.set('scope', String(scope))
+  return params.toString()
+}
+
 /**
  * Fetch the structured dashboard payload.  The caller owns cache and request
  * sharing so individual chart slots never create duplicate requests.
@@ -184,6 +195,84 @@ export async function fetchDashboardCharts(filters = {}, options = {}) {
       payload: payload && payload.charts ? payload : null,
       etag,
       error: payload && payload.charts ? null : requestError(DASHBOARD_ERROR_TYPES.PARSE, '响应缺少图表数据', response.status),
+    }
+  } catch (error) {
+    const classified = classifyFetchError(error, timeoutController, options.signal)
+    recordDashboardRequestOutcome(classified.type, options.auditKey || '')
+    return { payload: null, etag: options.etag || '', error: classified }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Fetch one render-ready all-years bundle for a commodity/frequency pair.
+ * The year is intentionally absent from this request: year/overview changes
+ * select an existing window in the client state.
+ */
+export async function fetchDashboardChartBundle(filters = {}, options = {}) {
+  const query = buildBundleQuery({ ...filters, ...options, time: undefined })
+  const requestStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const timeoutController = new AbortController()
+  let signal = timeoutController.signal
+  if (options.signal) {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+      signal = AbortSignal.any([options.signal, timeoutController.signal])
+    } else {
+      signal = options.signal
+      if (!options.signal.aborted) options.signal.addEventListener('abort', () => timeoutController.abort(), { once: true })
+    }
+  }
+  const timer = setTimeout(() => timeoutController.abort(), options.timeout || CHART_API_TIMEOUT_MS)
+
+  try {
+    const response = await fetch(`/api/dashboard/charts/bundle?${query}`, {
+      signal,
+      headers: {
+        Accept: 'application/json',
+        ...(options.etag ? { 'If-None-Match': options.etag } : {}),
+      },
+    })
+    const responseAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const etag = response.headers?.get?.('etag') || options.etag || ''
+    if (response.status === 304) {
+      const total = Number((responseAt - requestStartedAt).toFixed(2))
+      recordDashboardNetworkTiming({
+        key: options.auditKey || '', requestMs: total, parseMs: 0, totalMs: total,
+        serverTiming: response.headers?.get?.('server-timing') || '',
+        cache: response.headers?.get?.('x-dashboard-cache') || 'not-modified',
+      })
+      recordDashboardRequestOutcome('completed', options.auditKey || '')
+      return { notModified: true, etag }
+    }
+    if (!response.ok) {
+      const error = requestError(DASHBOARD_ERROR_TYPES.HTTP, `HTTP ${response.status}`, response.status)
+      recordDashboardRequestOutcome(error.type, options.auditKey || '')
+      return { payload: null, etag, error }
+    }
+    let payload
+    try {
+      payload = await response.json()
+    } catch {
+      const error = requestError(DASHBOARD_ERROR_TYPES.PARSE, '响应格式无效', response.status)
+      recordDashboardRequestOutcome(error.type, options.auditKey || '')
+      return { payload: null, etag, error }
+    }
+    const parsedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    recordDashboardNetworkTiming({
+      key: options.auditKey || '',
+      requestMs: Number((responseAt - requestStartedAt).toFixed(2)),
+      parseMs: Number((parsedAt - responseAt).toFixed(2)),
+      totalMs: Number((parsedAt - requestStartedAt).toFixed(2)),
+      serverTiming: response.headers?.get?.('server-timing') || '',
+      cache: response.headers?.get?.('x-dashboard-cache') || '',
+    })
+    const valid = Boolean(payload && payload.windows && typeof payload.windows === 'object')
+    recordDashboardRequestOutcome(valid ? 'completed' : DASHBOARD_ERROR_TYPES.PARSE, options.auditKey || '')
+    return {
+      payload: valid ? payload : null,
+      etag,
+      error: valid ? null : requestError(DASHBOARD_ERROR_TYPES.PARSE, '响应缺少全年图表摘要', response.status),
     }
   } catch (error) {
     const classified = classifyFetchError(error, timeoutController, options.signal)
@@ -330,3 +419,20 @@ export function dashboardRequestKey(filters = {}, ids = []) {
   ].join('|')
   return filters.scope ? `${key}|scope=${String(filters.scope)}` : key
 }
+
+/** Stable key shared by every year/overview window of one bundle. */
+export function dashboardBundleRequestKey(filters = {}, ids = []) {
+  const requestedIds = Array.isArray(ids)
+    ? [...new Set(ids.map(item => String(item).trim().toUpperCase()).filter(Boolean))].sort()
+    : []
+  const key = [
+    filters.commodity || 'corn',
+    filters.period || 'month',
+    requestedIds.join(','),
+  ].join('|')
+  return filters.scope ? `${key}|scope=${String(filters.scope)}` : key
+}
+
+// Domain-facing alias used by callers that distinguish a commodity bundle
+// from the legacy per-year chart request key.
+export const dashboardCommodityBundleKey = dashboardBundleRequestKey

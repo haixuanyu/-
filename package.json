@@ -1,8 +1,11 @@
 {
   "name": "wuziditu-2.0",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "description": "物资态势地图桌面应用",
+  "author": "物资地图",
   "type": "module",
+  "main": "desktop/main.mjs",
   "scripts": {
     "dev": "vite",
     "dev:server": "node scripts/dev_server.mjs",
@@ -15,10 +18,18 @@
     "check": "node scripts/check.mjs",
     "demo:preflight": "node scripts/demo_preflight.mjs",
     "demo:preflight:static": "node scripts/demo_preflight.mjs --static",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "desktop:dev": "npm run build && electron .",
+    "desktop:backend": "node scripts/build_desktop_backend.mjs",
+    "desktop:stage": "node scripts/stage_desktop_resources.mjs",
+    "desktop:prepackaged": "node scripts/prepare_desktop_prepackaged.mjs",
+    "desktop:clean-release": "node scripts/clean_desktop_release.mjs",
+    "desktop:dist": "npm run desktop:clean-release && npm run build && npm run desktop:backend && npm run desktop:stage && npm run desktop:prepackaged && electron-builder --publish never --prepackaged desktop/.build/prepackaged --win nsis --x64 && npm run desktop:verify",
+    "desktop:verify": "node scripts/verify_desktop_bundle.mjs"
   },
   "dependencies": {
     "cesium": "^1.144.0",
+    "d3-cloud": "^1.2.7",
     "echarts": "^5.5.0",
     "topojson-client": "^3.1.0",
     "vite-plugin-static-copy": "^2.3.2",
@@ -26,7 +37,67 @@
     "world-atlas": "^2.0.2"
   },
   "devDependencies": {
+    "@electron/asar": "^3.4.1",
     "@vitejs/plugin-vue": "^5.0.0",
+    "electron": "^38.0.0",
+    "electron-builder": "^26.0.0",
     "vite": "^5.4.0"
+  },
+  "build": {
+    "appId": "com.wuziditu.desktop",
+    "productName": "物资地图",
+    "artifactName": "物资地图-Setup-${version}-${arch}.${ext}",
+    "asar": true,
+    "compression": "maximum",
+    "directories": {
+      "output": "release",
+      "buildResources": "desktop"
+    },
+    "files": [
+      "desktop/main.mjs",
+      "desktop/snapshot.mjs",
+      "desktop/loading.html",
+      "desktop/icon.ico",
+      "desktop/icon.svg",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop/.build/resources",
+        "to": "app-resources",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "desktop/.build/backend/wuziditu-backend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "desktop/icon.ico",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "物资地图",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    }
   }
 }

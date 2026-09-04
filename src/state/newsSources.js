@@ -1,8 +1,9 @@
 import { computed, ref } from 'vue'
 
-export const NEWS_SOURCE_CONFIG_VERSION = 4
-export const NEWS_SOURCE_STORAGE_KEY = 'material-insight-news-sources:v4'
+export const NEWS_SOURCE_CONFIG_VERSION = 5
+export const NEWS_SOURCE_STORAGE_KEY = 'material-insight-news-sources:v5'
 export const LEGACY_NEWS_SOURCE_STORAGE_KEYS = Object.freeze([
+  'material-insight-news-sources:v4',
   'material-insight-news-sources:v3',
   'material-insight-news-sources:v2',
   'material-insight-news-sources:v1',
@@ -29,8 +30,8 @@ const RETIRED_NEWS_DOMAINS = new Set([
 
 export const DEFAULT_NEWS_PROVIDER_CATALOG = Object.freeze([
   { id: 'china_rss', name: '中国境内直连 RSS', label: '免代理中文资讯', kind: 'free', capabilities: ['news', 'rss', 'direct'], requiresApiKey: false, defaultEnabled: true, description: '直连国家统计局和中国新闻网公开 RSS，仅保留官方统计与主流综合资讯。' },
-  { id: 'global_rss', name: '国外直连 RSS', label: '国际聚合资讯', kind: 'free', capabilities: ['news', 'rss', 'direct', 'international'], requiresApiKey: false, defaultEnabled: true, description: '直连主流国际媒体、国际组织、央行、能源与公共安全机构公开 RSS。' },
-  { id: 'bing_news', name: 'Bing News RSS', label: '新闻聚合检索', kind: 'free', capabilities: ['news', 'rss'], requiresApiKey: false, defaultEnabled: true, description: '获取带发布时间和原始来源链接的公开资讯，不需要密钥。' },
+  { id: 'global_rss', name: '国外直连 RSS', label: '国际聚合资讯', kind: 'free', capabilities: ['news', 'rss', 'direct', 'international'], requiresApiKey: false, defaultEnabled: true, description: '直连精选国际媒体、国际组织、央行、能源与公共安全机构 RSS，聚焦供应链外部风险与宏观环境。' },
+  { id: 'bing_news', name: 'Bing News RSS', label: '新闻聚合检索', kind: 'free', capabilities: ['news', 'rss'], requiresApiKey: false, defaultEnabled: false, description: '可选的新闻聚合检索，获取带发布时间和原始来源链接的公开资讯。' },
   { id: 'rss', name: 'RSS / Atom', label: '网站订阅源', kind: 'free', capabilities: ['rss', 'atom'], requiresApiKey: false, defaultEnabled: false, description: '读取用户添加的公开 RSS 或 Atom 订阅。' },
   { id: 'tavily', name: 'Tavily', label: '智能资讯检索', kind: 'paid', capabilities: ['news_search'], requiresApiKey: true, defaultEnabled: false, description: '需要用户自行填写 Tavily API 密钥。' },
   { id: 'gnews', name: 'GNews', label: '新闻 API', kind: 'paid', capabilities: ['news_search'], requiresApiKey: true, defaultEnabled: false, description: '需要用户自行填写 GNews API 密钥。' },
@@ -48,7 +49,12 @@ export const DEFAULT_NEWS_SOURCE_CATALOG = Object.freeze([
   ['mnr-gov-cn', '自然资源部', 'mnr.gov.cn', 'official'],
   ['china-daily', 'China Daily', 'chinadaily.com.cn', 'media'],
   ['france24', '法国24', 'france24.com', 'media'],
+  ['aljazeera', '半岛电视台', 'aljazeera.com', 'media'],
   ['npr', 'NPR', 'npr.org', 'media'],
+  ['bbc', 'BBC News', 'bbc.com', 'media'],
+  ['bbc-uk', 'BBC News UK', 'bbc.co.uk', 'media'],
+  ['guardian', 'The Guardian', 'theguardian.com', 'media'],
+  ['dw', 'Deutsche Welle', 'dw.com', 'media'],
   ['skynews', 'Sky News', 'sky.com', 'media'],
   ['un-news', '联合国新闻', 'un.org', 'official'],
   ['anadolu', '安纳多卢通讯社', 'aa.com.tr', 'media'],
@@ -280,7 +286,7 @@ function mergeDefaultFeeds(rawFeeds) {
 }
 
 function normalizeSources(raw, catalog = sourceCatalogState.value) {
-  const validRaw = raw && typeof raw === 'object' && [1, 2, 3, NEWS_SOURCE_CONFIG_VERSION].includes(raw.version)
+  const validRaw = raw && typeof raw === 'object' && [1, 2, 3, 4, NEWS_SOURCE_CONFIG_VERSION].includes(raw.version)
   const rawSources = validRaw && Array.isArray(raw.sources) ? raw.sources : []
   const byDomain = new Map(catalog.map(source => [source.domain, source]))
   const normalized = []
@@ -360,6 +366,11 @@ function ensureHydrated() {
   paidTriggerState.value = Number.isFinite(storedTrigger) ? Math.max(1, Math.min(30, storedTrigger)) : 15
   sourceState.value = normalizeSources(stored)
   providerState.value = normalizeProviders(stored?.providers)
+  if (Number(stored?.version || 0) < NEWS_SOURCE_CONFIG_VERSION) {
+    providerState.value = providerState.value.map(provider => (
+      provider.id === 'bing_news' ? { ...provider, enabled: false } : provider
+    ))
+  }
   rssFeedState.value = mergeDefaultFeeds(stored?.rssFeeds)
   hydratedState.value = true
   persistConfig()

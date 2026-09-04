@@ -30,6 +30,10 @@ export function flattenNewsItems(items) {
       result.push({
         ...cluster,
         ...member,
+        aggregateId: String(cluster?.id || cluster?.url || cluster?.sourceUrl || member?.id || member?.url || ''),
+        articleCount: 1,
+        clusterSize: 1,
+        clusterReason: undefined,
         members: undefined,
         articles: undefined,
         media: Array.isArray(member?.media) ? member.media : Array.isArray(cluster?.media) ? cluster.media : [],

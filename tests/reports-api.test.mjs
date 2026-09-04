@@ -9,12 +9,15 @@ function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 }
 
-test('seven report sources are configured with source-specific analysis sections', () => {
-  assert.deepEqual(REPORT_SOURCES.map(({ id }) => id), ['eia', 'gdacs', 'fao', 'openmeteo', 'epu', 'shipping', 'gscpi'])
+test('ten report sources are configured with source-specific analysis sections', () => {
+  assert.deepEqual(REPORT_SOURCES.map(({ id }) => id), ['eia', 'gdacs', 'fao', 'openmeteo', 'epu', 'shipping', 'gscpi', 'worldbank', 'bdi', 'comtrade'])
   assert.ok(REPORT_SOURCES.every((source) => source.analysisSections.length > 0))
   assert.equal(getReportSource('fao').label, 'FAO 食品价格')
   assert.deepEqual(getReportSource('shipping').analysisSections.map(({ key }) => key), ['freight_market_assessment', 'index_divergence_assessment'])
   assert.deepEqual(getReportSource('gscpi').analysisSections.map(({ key }) => key), ['pressure_assessment', 'trend_assessment'])
+  assert.deepEqual(getReportSource('worldbank').analysisSections.map(({ key }) => key), ['commodity_market_assessment', 'cross_commodity_assessment'])
+  assert.deepEqual(getReportSource('bdi').analysisSections.map(({ key }) => key), ['dry_bulk_market_assessment', 'trend_assessment'])
+  assert.deepEqual(getReportSource('comtrade').analysisSections.map(({ key }) => key), ['trade_momentum_assessment', 'country_commodity_assessment'])
   assert.throws(() => getReportSource('unknown'), /不支持/)
 })
 

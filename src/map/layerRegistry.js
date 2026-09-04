@@ -6,29 +6,134 @@ import {
   getNodeNumericValue,
   getNodePixelSize,
 } from './nodeVisuals.js'
+import { createFlowTrailPrimitive, prefersReducedMotion } from './flowTrailPrimitive.js'
 
 export const MAP_LAYER_CATALOG = [
   { id: 'base', label: '行政边界', kind: 'polygon', group: 'base', color: '#17477c', defaultVisible: true, alwaysVisible: true },
   { id: 'trade-route', label: '贸易航线', kind: 'polyline', group: 'flow', color: '#02fff6', defaultVisible: true },
-  { id: 'price', label: '价格涨跌', kind: 'surface', group: 'metric', color: '#ffab40', defaultVisible: false },
-  { id: 'supply-demand', label: '供需缺口', kind: 'surface', group: 'metric', color: '#c56cff', defaultVisible: false },
-  { id: 'inventory', label: '库存节点', kind: 'point', group: 'node', color: '#69f0ae', defaultVisible: true },
-  { id: 'production', label: '生产能力', kind: 'point', group: 'node', color: '#8ccfff', defaultVisible: false },
   { id: 'risk', label: '灾害风险', kind: 'point', group: 'event', color: '#ff5252', defaultVisible: true },
   { id: 'weather', label: '气象洋流', kind: 'point', group: 'event', color: '#72d8ff', defaultVisible: false },
-  { id: 'news-event', label: '资讯事件', kind: 'point', group: 'event', color: '#ff72b6', role: 'information', modes: ['2d'], defaultVisible: false },
+  { id: 'mineral-location', label: '矿产地点', kind: 'point', group: 'industry', color: '#b388ff', industryLocationGroup: 'mineral', defaultVisible: true },
+  { id: 'port-location', label: '港口地点', kind: 'point', group: 'industry', color: '#5cc8ff', industryLocationGroup: 'port', defaultVisible: true },
+  // News events are usable as map markers in both projections. The separate
+  // information centre remains a 2D page surface, but the source-linked
+  // event points should also be switchable on the 3D globe.
+  { id: 'news-event', label: '资讯事件', kind: 'point', group: 'event', color: '#ff72b6', role: 'information', defaultVisible: true },
   { id: 'label', label: '重点标签', kind: 'label', group: 'auxiliary', role: 'auxiliary', color: '#dffbff', defaultVisible: true },
 ]
 
+export const INDUSTRY_LOCATION_LAYER_IDS = Object.freeze(['mineral-location', 'port-location'])
+const INDUSTRY_LOCATION_LAYER_GROUPS = Object.freeze({
+  'mineral-location': 'mineral',
+  'port-location': 'port',
+})
+
+export function isIndustryLocationLayer(layerId) {
+  return layerId === 'industry-location' || INDUSTRY_LOCATION_LAYER_IDS.includes(layerId)
+}
+
+export function industryLocationGroupForLayer(layerId) {
+  return INDUSTRY_LOCATION_LAYER_GROUPS[layerId] || null
+}
+
 const DEFAULT_VISIBLE = new Map(MAP_LAYER_CATALOG.map(layer => [layer.id, layer.defaultVisible]))
 const chinaCenter = { lon: 104.2, lat: 35.8 }
-// Keep the overview readable: only the strongest routes are shown, and only a
-// subset of them carry animation. 2D and 3D share this renderer, so these
-// limits apply consistently in both modes.
-const MAX_VISIBLE_ROUTES = 10
-const MAX_ANIMATED_ROUTES = 6
-const MAX_FULL_FLOW_PARTICLES = 96
-const DROPLET_IMAGE_CACHE = new Map()
+// Partial mode keeps one strongest inbound route for every foreign node. The
+// fallback cap is only used for aggregate sources that have no explicit China
+// endpoint (for example, the country-level natural-gas summary).
+const PARTIAL_ROUTE_FALLBACK_LIMIT = 10
+const FLOW_ROUTE_BASE_WIDTH_MIN = 0.8
+const FLOW_ROUTE_BASE_WIDTH_MAX = 1.3
+const PIPELINE_BASE_WIDTH = 1.4
+// Keep the transparent interval around 14px while making each visible dash
+// about twice as long, so the static route reads as a clear segmented path.
+const FLOW_ROUTE_DASH_LENGTH = 32
+const FLOW_ROUTE_DASH_PATTERN = 0xff80
+export const INDUSTRY_LOCATION_TOP_PERCENT = 0.1
+// Keep industrial locations out of the disaster red/orange/yellow/green
+// palette. The violet mine colors remain readable on the satellite base and
+// cannot be mistaken for a risk level when both layers overlap.
+export const INDUSTRY_LOCATION_COLORS = Object.freeze({
+  mine: '#b388ff',
+  mine_area: '#9c6ade',
+  port: '#5cc8ff',
+  default: '#b388ff',
+})
+export const INDUSTRY_LOCATION_POINT_SIZE = 4
+export const DISASTER_RISK_COLORS = Object.freeze({
+  red: '#ff5252',
+  orange: '#ffab40',
+  yellow: '#ffe066',
+  green: '#69f0ae',
+  default: '#ff5252',
+})
+const PULSE_IMAGE_CACHE = new Map()
+const RIPPLE_RING_COUNT = 3
+const RIPPLE_PERIOD_SECONDS = 2.6
+const RIPPLE_BASE_SIZE = 46
+const CHINA_NODE_CODES = new Set(['156', 'CHN', 'CHINA', '中国'])
+const WORLD_NODE_CODES = new Set(['0', '000', 'WORLD', 'GLOBAL', '全球', '全球贸易总计'])
+const CHINA_ROUTE_NODE_TYPES = new Set(['warehouse', 'city', 'port', 'province'])
+const MINING_LOCATION_TYPES = new Set(['mine', 'mine_area', 'mining', 'mining_area', '矿区', '矿山'])
+const INDUSTRY_CAPACITY_FIELDS = [
+  'capacity',
+  'capacity_value',
+  'capacity_mt',
+  'capacity_tons',
+  'production_capacity',
+  'annual_capacity',
+  'production',
+  'annual_production',
+  'output',
+  'annual_output',
+  'throughput',
+  'tonnage',
+  'annual_tonnage',
+  'reserves',
+  'reserve',
+  'resource_tonnage',
+  'resource',
+  'volume',
+]
+const INDUSTRY_CAPACITY_KEY_PATTERN = /capacity|production|output|throughput|tonnage|reserve|resource|volume/i
+const INDUSTRY_AREA_KEY_PATTERN = /area|surface|hectare|acre|sq.?_?km/i
+const INDUSTRY_NON_CAPACITY_KEY_PATTERN = /(?:^|[_\s-])(start|end|year|date|status|score|size|rank|latitude|longitude|lon|lat|id|code|count|percent|ratio)(?:$|[_\s-])/i
+const PRODUCTION_SIZE_RANK = {
+  large: 4,
+  l: 4,
+  y: 3,
+  medium: 3,
+  m: 3,
+  small: 2,
+  s: 2,
+  n: 1,
+  no: 1,
+  unknown: 0,
+  u: 0,
+}
+const ACTIVITY_STATUS_RANK = {
+  producer: 4,
+  producing: 4,
+  active: 3,
+  operating: 3,
+  'past producer': 2,
+  closed: 1,
+  exploration: 1,
+  prospect: 1,
+  occurrence: 0,
+  unknown: 0,
+}
+const RISK_LEVEL_RANK = {
+  red: 4,
+  critical: 4,
+  high: 4,
+  orange: 3,
+  medium: 3,
+  moderate: 3,
+  yellow: 2,
+  green: 1,
+  low: 1,
+}
 const COMMODITY_LABELS = {
   all: '综合物资',
   crude_oil: '原油',
@@ -43,38 +148,33 @@ function cssColor(value, alpha = 1) {
   return Cesium.Color.fromCssColorString(value || '#02fff6').withAlpha(alpha)
 }
 
-function dropletImage(color) {
+function dashedRouteMaterial(color) {
+  return new Cesium.PolylineDashMaterialProperty({
+    color: cssColor(color, 1),
+    gapColor: Cesium.Color.TRANSPARENT,
+    dashLength: FLOW_ROUTE_DASH_LENGTH,
+    dashPattern: FLOW_ROUTE_DASH_PATTERN,
+  })
+}
+
+function pulseRingImage(color) {
   const normalized = /^#[0-9a-f]{6}$/i.test(String(color || '')) ? color : '#02fff6'
-  const cached = DROPLET_IMAGE_CACHE.get(normalized)
+  const cached = PULSE_IMAGE_CACHE.get(normalized)
   if (cached) return cached
 
-  // A small SVG keeps the particle crisp at dashboard scale while avoiding a
-  // separate raster asset for every commodity/risk colour. The lower point
-  // and translucent tail make the moving marker read as a water drop instead
-  // of a circular node, even when it is viewed against satellite imagery.
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="56" viewBox="0 0 40 56">
+  // Keep the endpoint ripple as an inline SVG so every route can reuse the
+  // same crisp, screen-facing asset without adding a raster dependency.
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
     <defs>
       <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
-        <feGaussianBlur stdDeviation="2.6" result="blur"/>
+        <feGaussianBlur stdDeviation="1.2" result="blur"/>
         <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
       </filter>
-      <linearGradient id="drop" x1="0" y1="0" x2="0.8" y2="1">
-        <stop offset="0" stop-color="#ffffff" stop-opacity="0.98"/>
-        <stop offset="0.18" stop-color="${normalized}" stop-opacity="0.98"/>
-        <stop offset="0.78" stop-color="${normalized}" stop-opacity="0.9"/>
-        <stop offset="1" stop-color="${normalized}" stop-opacity="0.28"/>
-      </linearGradient>
     </defs>
-    <path d="M20 4 C17 12 7 19 7 31 C7 42 12.8 49 20 52 C27.2 49 33 42 33 31 C33 19 23 12 20 4 Z"
-      fill="${normalized}" fill-opacity="0.35" filter="url(#glow)"/>
-    <path d="M20 4 C17 12 9 20 9 30 C9 40.4 13.8 47 20 50 C26.2 47 31 40.4 31 30 C31 20 23 12 20 4 Z"
-      fill="url(#drop)" stroke="#eaffff" stroke-opacity="0.82" stroke-width="1.2"/>
-    <path d="M16.2 18.5 C13.6 23.2 13 27.3 13.8 30.1 C14.4 32.2 15.6 33.1 17 33.1 C18.7 33.1 20 31.6 20 29.6 C20 26.9 18.2 22.7 16.2 18.5 Z"
-      fill="#ffffff" fill-opacity="0.78"/>
-    <ellipse cx="20" cy="45" rx="5.5" ry="2.1" fill="#ffffff" fill-opacity="0.18"/>
+    <circle cx="32" cy="32" r="22" fill="none" stroke="${normalized}" stroke-width="1.4" stroke-opacity="0.72" filter="url(#glow)"/>
   </svg>`
   const image = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-  DROPLET_IMAGE_CACHE.set(normalized, image)
+  PULSE_IMAGE_CACHE.set(normalized, image)
   return image
 }
 
@@ -130,6 +230,50 @@ function entityName(entity) {
   return entity?.properties?.name?.getValue?.(now) || entity?.name || '未知区域'
 }
 
+function entityPropertyValue(entity, key) {
+  return entity?.properties?.[key]?.getValue?.(Cesium.JulianDate.now())
+    ?? entity?.properties?.[key]
+    ?? ''
+}
+
+function polygonFocusMeta(entity) {
+  try {
+    const hierarchy = entity?.polygon?.hierarchy?.getValue?.(Cesium.JulianDate.now())
+    const points = []
+    const collect = (value) => {
+      if (!value) return
+      if (Array.isArray(value)) {
+        value.forEach(collect)
+        return
+      }
+      if (Array.isArray(value.positions)) points.push(...value.positions)
+      if (Array.isArray(value.holes)) value.holes.forEach(collect)
+    }
+    collect(hierarchy)
+    if (!points.length) return {}
+    // A minimum bounding sphere is a poor geographic centroid for large or
+    // dateline-crossing countries (Russia can otherwise resolve near the
+    // Arctic). Average unit ellipsoid vectors instead, which keeps the
+    // longitude/latitude on the country and is stable for multipolygons.
+    const centerVector = new Cesium.Cartesian3(0, 0, 0)
+    points.forEach((point) => {
+      const unitPoint = Cesium.Cartesian3.normalize(point, new Cesium.Cartesian3())
+      Cesium.Cartesian3.add(centerVector, unitPoint, centerVector)
+    })
+    if (Cesium.Cartesian3.magnitude(centerVector) < Cesium.Math.EPSILON10) return {}
+    Cesium.Cartesian3.normalize(centerVector, centerVector)
+    const center = Cesium.Cartographic.fromCartesian(centerVector)
+    if (!center) return {}
+    return {
+      lon: Cesium.Math.toDegrees(center.longitude),
+      lat: Cesium.Math.toDegrees(center.latitude),
+      focusHeight: 5000000,
+    }
+  } catch {
+    return {}
+  }
+}
+
 function normalizeRoute(item) {
   const from = item.from || item.origin
   const to = item.to || item.destination
@@ -173,17 +317,72 @@ function normalizeRoute(item) {
   }
 }
 
-function routeAmount(route) {
-  return number(route.amount ?? route.quantity ?? route.tradeValue ?? route.volume ?? route.value)
+export function normalizePipeline(item) {
+  if (!item || typeof item !== 'object') return null
+  const rawPath = Array.isArray(item.path) ? item.path : []
+  const path = rawPath
+    .map((rawNode, index) => {
+      const source = Array.isArray(rawNode)
+        ? { lon: rawNode[0], lat: rawNode[1] }
+        : rawNode && typeof rawNode === 'object' ? rawNode : {}
+      const lon = coordinate(source.lon, source.longitude)
+      const lat = coordinate(source.lat, source.latitude)
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)
+        || lon < -180 || lon > 180 || lat < -90 || lat > 90) return null
+      const countryCode = String(source.countryCode ?? source.country_code ?? '').trim()
+      const countryName = String(source.countryName ?? source.country_name ?? '').trim()
+      const rawNodeType = String(source.nodeType || '').trim()
+      const foreign = Boolean(
+        source.foreign
+        || source.isForeign
+        || rawNodeType.toLowerCase() === 'cross-border'
+        || (countryCode && !CHINA_NODE_CODES.has(countryCode.toUpperCase()))
+        || (countryName && !CHINA_NODE_CODES.has(countryName.toUpperCase())),
+      )
+      return {
+        ...source,
+        id: source.id || `${item.id || 'pipeline'}-node-${index}`,
+        name: source.name || `管网节点 ${index + 1}`,
+        nodeType: rawNodeType || (foreign ? 'cross-border' : 'pipeline-node'),
+        isForeign: foreign,
+        lon,
+        lat,
+      }
+    })
+    .filter(Boolean)
+  if (path.length < 2) return null
+  const from = { ...path[0] }
+  const to = { ...path[path.length - 1] }
+  return {
+    ...item,
+    entityType: 'pipeline',
+    commodityLabel: item.commodityLabel || COMMODITY_LABELS.natural_gas,
+    from,
+    to,
+    origin: from,
+    destination: to,
+    path,
+  }
 }
 
-function routeParticleCount(route) {
-  const amount = routeAmount(route)
-  if (!Number.isFinite(amount) || amount <= 0) return 1
-  // Use a logarithmic scale because quantity and currency magnitudes differ
-  // by orders of magnitude. The selected measure is already isolated by the
-  // API, so this controls motion density without mixing USD and ton values.
-  return clamp(Math.floor(Math.log10(Math.max(amount, 1)) / 3) + 1, 1, 3)
+export function isForeignPipelineNode(node) {
+  if (!node || typeof node !== 'object') return false
+  if (node.foreign === true || node.isForeign === true) return true
+  const countryCode = String(node.countryCode ?? node.country_code ?? '').trim().toUpperCase()
+  const countryName = String(node.countryName ?? node.country_name ?? '').trim().toUpperCase()
+  const nodeType = String(node.nodeType || '').trim().toLowerCase()
+  return nodeType === 'cross-border'
+    || (countryCode.length > 0 && !CHINA_NODE_CODES.has(countryCode))
+    || (countryName.length > 0 && !CHINA_NODE_CODES.has(countryName))
+}
+
+export function isPipelineNetworkPayload(payload) {
+  return payload?.representation === 'pipeline_network'
+    || (Array.isArray(payload?.items) && payload.items.some(item => item?.entityType === 'pipeline'))
+}
+
+function routeAmount(route) {
+  return number(route.amount ?? route.quantity ?? route.tradeValue ?? route.volume ?? route.value)
 }
 
 function routeIdentity(route) {
@@ -210,32 +409,103 @@ function routeIdentity(route) {
   return [direction, foreignId, warehouseId || locationCode, route.routeSource || route.mappingStatus || '', route.measureType || 'quantity', String(route.unit || '').toLowerCase()].join('|')
 }
 
-function selectVisibleRoutes(items, displayMode = 'partial') {
-  const identities = new Set()
-  const ranked = items
-    .map(normalizeRoute)
-    .filter(Boolean)
-    .filter((route) => {
-      const identity = routeIdentity(route)
-      if (identities.has(identity)) return false
-      identities.add(identity)
-      return true
-    })
-    // Prefer the most important routes instead of relying on API row order.
-    // The original index keeps equal-value results deterministic.
-    .map((route, index) => ({ route, index }))
-    .sort((left, right) => {
-      // Never compare raw amounts across units. The backend normally returns
-      // one standardized unit per snapshot; if legacy data contains several,
-      // keep unit groups separate and only rank within each group.
-      const leftUnit = String(left.route.unit || '').toLowerCase()
-      const rightUnit = String(right.route.unit || '').toLowerCase()
-      return leftUnit.localeCompare(rightUnit)
-        || routeAmount(right.route) - routeAmount(left.route)
-        || left.index - right.index
-    })
-    .map(entry => entry.route)
-  return displayMode === 'full' ? ranked : ranked.slice(0, MAX_VISIBLE_ROUTES)
+function nodeCountryCode(node) {
+  return String(
+    node?.countryCode
+      ?? node?.country_code
+      ?? node?.geoRef?.countryCode
+      ?? node?.geoRef?.country_code
+      ?? node?.code
+      ?? '',
+  ).trim().toUpperCase()
+}
+
+function isChinaRouteNode(node) {
+  if (!node) return false
+  const countryCode = nodeCountryCode(node)
+  if (CHINA_NODE_CODES.has(countryCode)) return true
+  return !countryCode && CHINA_ROUTE_NODE_TYPES.has(String(node.nodeType || '').trim().toLowerCase())
+}
+
+function isWorldRouteNode(node) {
+  if (!node) return false
+  const tokens = [
+    node.countryCode,
+    node.country_code,
+    node.code,
+    node.locationCode,
+    node.location_code,
+    node.id,
+    node.name,
+  ].map(value => String(value ?? '').trim().toUpperCase()).filter(Boolean)
+  return tokens.some(token => WORLD_NODE_CODES.has(token) || token.includes('WORLD') || token.includes('全球'))
+}
+
+function inboundForeignNode(route) {
+  const from = route.from || route.origin
+  const to = route.to || route.destination
+  if (!from || !to || !isChinaRouteNode(to) || isChinaRouteNode(from) || isWorldRouteNode(from)) return null
+  return from
+}
+
+function compareRouteEntries(left, right) {
+  // Never compare raw amounts across units for the all-route view. The
+  // backend normally returns one standardized unit per snapshot; if legacy
+  // data contains several, keep unit groups separate and only rank within
+  // each group.
+  const leftUnit = String(left.route.unit || '').toLowerCase()
+  const rightUnit = String(right.route.unit || '').toLowerCase()
+  return leftUnit.localeCompare(rightUnit)
+    || routeAmount(right.route) - routeAmount(left.route)
+    || left.index - right.index
+}
+
+function comparePartialRouteEntries(left, right) {
+  // Partial mode is explicitly defined by the largest current trade amount
+  // for each foreign node, so keep the selected routes in that same order for
+  // stable rendering and animation priority.
+  return routeAmount(right.route) - routeAmount(left.route)
+    || String(left.route.unit || '').toLowerCase().localeCompare(String(right.route.unit || '').toLowerCase())
+    || left.index - right.index
+}
+
+export function selectVisibleRoutes(items, displayMode = 'partial') {
+  const byIdentity = new Map()
+  const normalized = (Array.isArray(items) ? items : [])
+    .map((item, index) => ({ route: normalizeRoute(item), index }))
+    .filter(entry => entry.route)
+
+  // Keep the largest row when a legacy/API response contains duplicate route
+  // identities. The previous first-row-wins behavior could discard the actual
+  // maximum before the partial foreign-node rule was applied.
+  normalized.forEach((entry) => {
+    const identity = routeIdentity(entry.route)
+    const current = byIdentity.get(identity)
+    if (!current || compareRouteEntries(entry, current) < 0) byIdentity.set(identity, entry)
+  })
+
+  const ranked = [...byIdentity.values()].sort(compareRouteEntries)
+  if (displayMode === 'full') return ranked.map(entry => entry.route)
+
+  const selectedByForeignNode = new Map()
+  ranked.forEach((entry) => {
+    const foreign = inboundForeignNode(entry.route)
+    if (!foreign) return
+    const key = endpointIdentity(foreign)
+    const current = selectedByForeignNode.get(key)
+    if (!current
+      || routeAmount(entry.route) > routeAmount(current.route)
+      || (routeAmount(entry.route) === routeAmount(current.route) && comparePartialRouteEntries(entry, current) < 0)) {
+      selectedByForeignNode.set(key, entry)
+    }
+  })
+
+  // Aggregate country-level routes do not have a China endpoint, so retain a
+  // compact legacy view for those sources instead of rendering an empty map.
+  const selected = selectedByForeignNode.size
+    ? [...selectedByForeignNode.values()].sort(comparePartialRouteEntries)
+    : ranked.slice(0, PARTIAL_ROUTE_FALLBACK_LIMIT)
+  return selected.map(entry => entry.route)
 }
 
 function endpointIdentity(node) {
@@ -276,6 +546,7 @@ function aggregateRouteEndpoints(routes, displayMode = 'partial') {
         bucket = {
           node: { ...node },
           amountsByUnit: new Map(),
+          colorsByAmount: new Map(),
           roles: new Set(),
           routeIds: new Set(),
           sourceRecordIds: new Set(),
@@ -288,6 +559,8 @@ function aggregateRouteEndpoints(routes, displayMode = 'partial') {
       }
       bucket.roles.add(role)
       if (Number.isFinite(amount)) bucket.amountsByUnit.set(unit, (bucket.amountsByUnit.get(unit) || 0) + amount)
+      const routeColor = getRouteColor(route)
+      bucket.colorsByAmount.set(routeColor, (bucket.colorsByAmount.get(routeColor) || 0) + Math.max(Math.abs(amount), 1))
       addUniqueValues(bucket.routeIds, route.id || route.recordId || `${route.from?.id || ''}->${route.to?.id || ''}`)
       addUniqueValues(bucket.sourceRecordIds, route.sourceRecordIds)
       addUniqueValues(bucket.sourceRecordIds, route.recordId)
@@ -311,6 +584,8 @@ function aggregateRouteEndpoints(routes, displayMode = 'partial') {
     const endpointRole = bucket.roles.size > 1
       ? 'mixed'
       : bucket.roles.has('destination') ? 'destination' : 'origin'
+    const dominantColor = [...bucket.colorsByAmount.entries()]
+      .sort((left, right) => right[1] - left[1])[0]?.[0]
     return {
       ...node,
       entityType: 'node',
@@ -318,6 +593,7 @@ function aggregateRouteEndpoints(routes, displayMode = 'partial') {
       value,
       unit,
       endpointRole,
+      color: dominantColor || node.color || '#02fff6',
       routeCount,
       aggregationScope: scopeLabel,
       valueByUnit: Object.fromEntries(totals),
@@ -341,8 +617,8 @@ function buildArcPositions(route) {
   const maxHeight = clamp(distance * 0.14, 180000, 2600000)
   const positions = []
 
-  for (let index = 0; index <= 48; index += 1) {
-    const fraction = index / 48
+  for (let index = 0; index < 96; index += 1) {
+    const fraction = index / 95
     const cartographic = geodesic.interpolateUsingFraction(fraction)
     const height = 12000 + Math.pow(Math.sin(Math.PI * fraction), 0.82) * maxHeight
     positions.push(Cesium.Cartesian3.fromRadians(cartographic.longitude, cartographic.latitude, height))
@@ -351,13 +627,18 @@ function buildArcPositions(route) {
   return positions
 }
 
-function interpolateArcPosition(positions, fraction, result) {
-  if (!positions.length) return result
-  if (positions.length === 1) return Cesium.Cartesian3.clone(positions[0], result)
-  const scaled = fraction * (positions.length - 1)
-  const segment = Math.min(Math.floor(scaled), positions.length - 2)
-  const localFraction = scaled - segment
-  return Cesium.Cartesian3.lerp(positions[segment], positions[segment + 1], localFraction, result)
+function buildPipelinePositions(pipeline, height = 0) {
+  return (Array.isArray(pipeline.path) ? pipeline.path : []).map(node => (
+    Cesium.Cartesian3.fromDegrees(node.lon, node.lat, height)
+  ))
+}
+
+function buildPipelineParticlePositions(pipeline) {
+  // A small lift keeps the moving marker legible above terrain while the
+  // underlying pipeline remains a ground-clamped polyline.
+  return (Array.isArray(pipeline.path) ? pipeline.path : []).map(node => (
+    Cesium.Cartesian3.fromDegrees(node.lon, node.lat, 6500)
+  ))
 }
 
 function pointMeta(item, defaults = {}) {
@@ -399,6 +680,363 @@ function hasValidCoordinates(meta) {
     && meta.lat <= 90
 }
 
+function normalizeIndustryPropertyKey(value) {
+  return String(value ?? '')
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
+
+function industryProperty(item, keys) {
+  const wanted = keys.map(normalizeIndustryPropertyKey)
+  const sources = [item, item?.rawProperties]
+  for (const source of sources) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) continue
+    for (const wantedKey of wanted) {
+      const match = Object.entries(source).find(([key]) => normalizeIndustryPropertyKey(key) === wantedKey)
+      if (match) return match[1]
+    }
+  }
+  return undefined
+}
+
+function parseIndustryCapacity(value) {
+  if (typeof value === 'boolean' || value === null || value === undefined) return null
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null
+  const text = String(value).trim().replace(/,/g, '')
+  if (!text || /^(?:n\/?a|na|null|none|unknown)$/i.test(text)) return null
+  const match = text.match(/([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(billion|bn|million|mn|thousand|kt|mt|kg|tonnes?|tons?|t|lb)?/i)
+  if (!match) return null
+  const parsed = Number(match[1])
+  if (!Number.isFinite(parsed) || parsed < 0) return null
+  const unit = String(match[2] || '').toLowerCase()
+  if (unit === 'billion' || unit === 'bn') return parsed * 1e9
+  if (unit === 'million' || unit === 'mn' || unit === 'mt') return parsed * 1e6
+  if (unit === 'thousand' || unit === 'kt') return parsed * 1e3
+  if (unit === 'kg') return parsed / 1000
+  if (unit === 'lb') return parsed * 0.000453592
+  return parsed
+}
+
+function industryPropertyEntries(item) {
+  const raw = item?.rawProperties
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.entries(raw)
+    : []
+}
+
+function findIndustryCapacity(item) {
+  for (const field of INDUSTRY_CAPACITY_FIELDS) {
+    const value = parseIndustryCapacity(industryProperty(item, [field]))
+    if (value !== null) return { value, key: field, proxy: false }
+  }
+
+  const entries = [
+    ...(item && typeof item === 'object' ? Object.entries(item) : []),
+    ...industryPropertyEntries(item),
+  ]
+  const numericProperties = entries
+    .filter(([key]) => {
+      const normalizedKey = normalizeIndustryPropertyKey(key)
+      return INDUSTRY_CAPACITY_KEY_PATTERN.test(normalizedKey)
+        && !INDUSTRY_NON_CAPACITY_KEY_PATTERN.test(normalizedKey)
+    })
+    .map(([key, value]) => ({ value: parseIndustryCapacity(value), key, proxy: false }))
+    .filter(candidate => candidate.value !== null)
+    .sort((left, right) => right.value - left.value)
+  if (numericProperties.length) return numericProperties[0]
+
+  // Some source exports only expose the surveyed surface/concession area.
+  // It is a weaker but still useful size proxy when no production value is
+  // available, and is deliberately ranked below actual capacity evidence.
+  const areaProperties = entries
+    .filter(([key]) => {
+      const normalizedKey = normalizeIndustryPropertyKey(key)
+      return INDUSTRY_AREA_KEY_PATTERN.test(normalizedKey)
+        && !INDUSTRY_NON_CAPACITY_KEY_PATTERN.test(normalizedKey)
+    })
+    .map(([key, value]) => ({ value: parseIndustryCapacity(value), key, proxy: true }))
+    .filter(candidate => candidate.value !== null)
+    .sort((left, right) => right.value - left.value)
+  return areaProperties[0] || null
+}
+
+function rankIndustryText(value, ranking) {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+  if (!normalized) return 0
+  if (Object.prototype.hasOwnProperty.call(ranking, normalized)) return ranking[normalized]
+  return Object.entries(ranking)
+    .filter(([label]) => normalized.includes(label))
+    .reduce((highest, [, rank]) => Math.max(highest, rank), 0)
+}
+
+function normalizeRiskName(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+}
+
+function riskSeverityKey(item) {
+  const level = String(item?.riskLevel ?? item?.alertLevel ?? item?.status ?? '')
+    .trim()
+    .toLowerCase()
+  return [
+    RISK_LEVEL_RANK[level] || 0,
+    number(item?.severity, Number.NEGATIVE_INFINITY),
+    number(item?.value ?? item?.alertscore, Number.NEGATIVE_INFINITY),
+    String(item?.period ?? item?.updatedAt ?? ''),
+    String(item?.recordId ?? item?.id ?? ''),
+  ]
+}
+
+function compareRiskSeverity(left, right) {
+  const leftKey = riskSeverityKey(left)
+  const rightKey = riskSeverityKey(right)
+  for (let index = 0; index < leftKey.length; index += 1) {
+    if (leftKey[index] === rightKey[index]) continue
+    if (typeof leftKey[index] === 'number' && typeof rightKey[index] === 'number') {
+      return leftKey[index] - rightKey[index]
+    }
+    return String(leftKey[index]).localeCompare(String(rightKey[index]))
+  }
+  return 0
+}
+
+function mergeRiskProvenance(winner, duplicate) {
+  const sourceRecordIds = [
+    ...(Array.isArray(winner?.sourceRecordIds) ? winner.sourceRecordIds : []),
+    ...(Array.isArray(duplicate?.sourceRecordIds) ? duplicate.sourceRecordIds : []),
+    winner?.recordId ?? winner?.id,
+    duplicate?.recordId ?? duplicate?.id,
+  ]
+    .filter(value => value !== null && value !== undefined && String(value).trim())
+    .map(String)
+  if (sourceRecordIds.length) winner.sourceRecordIds = [...new Set(sourceRecordIds)]
+
+  const duplicateRecordIds = [
+    ...(Array.isArray(winner?.duplicateRecordIds) ? winner.duplicateRecordIds : []),
+    ...(Array.isArray(duplicate?.duplicateRecordIds) ? duplicate.duplicateRecordIds : []),
+    duplicate?.recordId ?? duplicate?.id,
+  ]
+    .filter(value => value !== null && value !== undefined && String(value).trim())
+    .map(String)
+  const winnerId = String(winner?.recordId ?? winner?.id ?? '')
+  winner.duplicateRecordIds = [...new Set(duplicateRecordIds)].filter(value => value !== winnerId)
+  winner.duplicateCount = winner.duplicateRecordIds.length
+  return winner
+}
+
+export function selectMostSevereRisks(items) {
+  if (!Array.isArray(items) || !items.length) return []
+  const selected = new Map()
+  const genericNames = new Set(['gdacs 灾害事件', 'gdacs灾害事件', '灾害风险', '风险事件'])
+
+  items.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return
+    const explicitName = item.eventName ?? item.eventname ?? item.riskName
+    const displayName = explicitName ?? item.name
+    const normalizedName = normalizeRiskName(displayName)
+    const rawDisplayName = String(displayName ?? '').trim()
+    const looksLikeEventType = !explicitName && /^(?:eq|tc|fl|vo|dr|wf|st|ot)$/i.test(rawDisplayName)
+    const hasUsableName = normalizedName && !genericNames.has(normalizedName) && !looksLikeEventType
+    const key = hasUsableName ? normalizedName : `record:${item.recordId ?? item.id ?? index}`
+    const current = selected.get(key)
+    if (!current) {
+      selected.set(key, { item: { ...item }, index })
+      return
+    }
+    if (compareRiskSeverity(item, current.item) > 0) {
+      const winner = { ...item }
+      mergeRiskProvenance(winner, current.item)
+      selected.set(key, { item: winner, index: current.index })
+    } else {
+      mergeRiskProvenance(current.item, item)
+    }
+  })
+
+  return [...selected.values()]
+    .sort((left, right) => left.index - right.index)
+    .map(entry => entry.item)
+}
+
+export function getIndustryCapacityScore(item) {
+  const numericCapacity = findIndustryCapacity(item)
+  if (numericCapacity) {
+    return {
+      value: numericCapacity.value,
+      numeric: true,
+      proxy: numericCapacity.proxy,
+      source: numericCapacity.key,
+    }
+  }
+
+  // MRDS-style records commonly have no tonnage column. Keep those records
+  // rankable using the source's production-size and activity-status evidence.
+  const productionSize = rankIndustryText(
+    industryProperty(item, ['prod_size', 'production_size', 'production_scale', 'mine_size']),
+    PRODUCTION_SIZE_RANK,
+  )
+  const activityStatus = rankIndustryText(
+    industryProperty(item, ['activity_status', 'dev_stat', 'development_status', 'status']),
+    ACTIVITY_STATUS_RANK,
+  )
+  return {
+    value: activityStatus * 100 + productionSize,
+    numeric: false,
+    proxy: true,
+    source: activityStatus || productionSize ? 'source-status' : 'unknown',
+  }
+}
+
+function industryLocationType(item) {
+  return normalizeIndustryPropertyKey(industryProperty(item, [
+    'location_type',
+    'locationType',
+    'facility_type',
+    'site_type',
+    'type',
+  ]))
+}
+
+function isMiningLocation(item) {
+  const type = industryLocationType(item)
+  return MINING_LOCATION_TYPES.has(type) || type.includes('mine') || type.includes('mining')
+}
+
+export function getIndustryLocationColor(item) {
+  const type = industryLocationType(item)
+  const compactType = type.replace(/_/g, '')
+  if (type === 'port' || type.includes('port') || type.includes('harbor') || type.includes('terminal') || type.includes('港口') || type.includes('口岸')) {
+    return INDUSTRY_LOCATION_COLORS.port
+  }
+  if (type === 'mine_area' || type === 'mining_area' || compactType === 'minearea' || compactType === 'miningarea' || type.includes('quarry') || type.includes('矿区')) {
+    return INDUSTRY_LOCATION_COLORS.mine_area
+  }
+  return INDUSTRY_LOCATION_COLORS.mine || INDUSTRY_LOCATION_COLORS.default
+}
+
+export function mergeIndustryLocationItems(items) {
+  if (!Array.isArray(items) || !items.length) return []
+  const merged = new Map()
+  items.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return
+    const lon = coordinate(item.lon, item.longitude)
+    const lat = coordinate(item.lat, item.latitude)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
+    const key = `${lon.toFixed(6)}:${lat.toFixed(6)}`
+    const sourceIds = [
+      ...(Array.isArray(item.sourceRecordIds) ? item.sourceRecordIds : []),
+      item.recordId ?? item.id ?? index,
+    ].filter(value => value !== null && value !== undefined && String(value).trim()).map(String)
+    const representedCount = Math.max(1, Number(item.representedCount ?? item.sourceRecordCount ?? 1) || 1)
+    const typeLabels = [
+      ...(Array.isArray(item.locationTypes) ? item.locationTypes : []),
+      item.locationType,
+    ].filter(value => value !== null && value !== undefined && String(value).trim()).map(String)
+    const current = merged.get(key)
+    if (!current) {
+      merged.set(key, {
+        ...item,
+        lon,
+        lat,
+        sourceRecordIds: [...new Set(sourceIds)],
+        representedCount,
+        sourceRecordCount: representedCount,
+        locationTypes: [...new Set(typeLabels)],
+      })
+      return
+    }
+    current.representedCount += representedCount
+    current.sourceRecordCount = current.representedCount
+    current.sourceRecordIds = [...new Set([
+      ...(current.sourceRecordIds || []),
+      ...sourceIds,
+    ])]
+    current.locationTypes = [...new Set([
+      ...(current.locationTypes || []),
+      ...typeLabels,
+    ])]
+    if (!current.subtitle && item.subtitle) current.subtitle = item.subtitle
+  })
+  return [...merged.values()]
+}
+
+export function getDisasterRiskColor(item) {
+  const level = String(item?.riskLevel ?? item?.alertLevel ?? item?.status ?? '').trim().toLowerCase()
+  const normalizedLevel = {
+    high: 'red',
+    critical: 'red',
+    medium: 'orange',
+    moderate: 'orange',
+    low: 'green',
+  }[level] || level
+  return DISASTER_RISK_COLORS[normalizedLevel] || DISASTER_RISK_COLORS.default
+}
+
+function industryCountry(item) {
+  const canonicalCountry = item?.countryKey ?? item?.country_key
+  if (canonicalCountry !== null && canonicalCountry !== undefined && String(canonicalCountry).trim()) {
+    return String(canonicalCountry).trim()
+  }
+  const value = industryProperty(item, [
+    'country',
+    'country_name',
+    'country_or_region',
+    'countryCode',
+    'country_code',
+  ])
+  return String(value ?? '').trim()
+}
+
+function compareIndustryCapacity(left, right) {
+  const leftScore = getIndustryCapacityScore(left)
+  const rightScore = getIndustryCapacityScore(right)
+  if (leftScore.proxy !== rightScore.proxy) return leftScore.proxy ? 1 : -1
+  if (leftScore.numeric !== rightScore.numeric) return leftScore.numeric ? -1 : 1
+  if (rightScore.value !== leftScore.value) return rightScore.value - leftScore.value
+  const leftId = String(left?.id ?? left?.locationId ?? left?.recordId ?? left?.name ?? '')
+  const rightId = String(right?.id ?? right?.locationId ?? right?.recordId ?? right?.name ?? '')
+  return leftId.localeCompare(rightId)
+}
+
+export function selectTopIndustryLocations(items, topPercent = INDUSTRY_LOCATION_TOP_PERCENT) {
+  if (!Array.isArray(items) || !items.length) return []
+  const ratio = Number(topPercent)
+  const keepRatio = Number.isFinite(ratio) ? clamp(ratio, 0, 1) : INDUSTRY_LOCATION_TOP_PERCENT
+  const byCountry = new Map()
+
+  items.forEach(item => {
+    if (!isMiningLocation(item)) return
+    const country = industryCountry(item)
+    if (!country) return
+    const key = country.toLowerCase()
+    const group = byCountry.get(key) || []
+    group.push(item)
+    byCountry.set(key, group)
+  })
+
+  const selected = new Set()
+  byCountry.forEach(group => {
+    const keepCount = Math.min(group.length, Math.max(1, Math.ceil(group.length * keepRatio)))
+    group.slice().sort(compareIndustryCapacity).slice(0, keepCount).forEach(item => selected.add(item))
+  })
+
+  // Keep ports and other industrial points, plus mining records without a
+  // country (there is no meaningful per-country top-percent bucket for them).
+  return items.filter(item => {
+    if (!isMiningLocation(item)) return true
+    if (!industryCountry(item)) return true
+    return selected.has(item)
+  })
+}
+
 function getRouteColor(route) {
   if (route.color) return route.color
   if (route.transportStatus === '计划延迟') return '#ff5252'
@@ -418,6 +1056,7 @@ function routeSourceLabel(routeSource) {
     warehouse: '仓储分配',
     'city-provenance': '城市/口岸溯源',
     natural_gas_aggregate: '天然气国家级流向示意',
+    official_pipeline_reference: '官方公开主干管网示意',
   }[routeSource] || '城市/口岸溯源'
 }
 
@@ -462,6 +1101,31 @@ function buildDescription(meta) {
   const routeSourcesLine = meta.routeSources?.length
     ? `<span>线路来源：${meta.routeSources.join('、')}</span><br>`
     : ''
+  const pipelineLine = meta.entityType === 'pipeline'
+    ? `<span>起点：${meta.from?.name || meta.origin?.name || '未注明'}</span><br>
+      <span>终点：${meta.to?.name || meta.destination?.name || '未注明'}</span><br>
+      ${meta.crossBorder ? `<span>跨境连接：${Array.isArray(meta.foreignCountries) && meta.foreignCountries.length ? meta.foreignCountries.join('、') : '境外气源端'}</span><br>` : ''}
+      <span>投运状态：${meta.statusLabel || meta.status || '已投运'}</span><br>
+      <span>管道系统：${meta.system || '中国天然气主干管网'}</span><br>
+      <span>名义方向：${meta.nominalDirection || meta.direction || '未注明'}</span><br>
+      <span>坐标精度：${meta.coordinateAccuracyLabel || '公开资料代表坐标（示意）'}</span><br>
+      <span>资料日期：${meta.sourceDate || meta.asOf || '未知'}</span><br>
+      <span>说明：${meta.detailNote || '方向动画不代表实时输气状态或流量'}</span><br>`
+    : ''
+  const pipelineNodeLine = meta.entityType === 'pipeline-node'
+    ? `<span>关联管道：${Array.isArray(meta.pipelineNames) && meta.pipelineNames.length ? meta.pipelineNames.join('、') : '主干管网'}</span><br>
+      ${meta.isForeign || meta.foreign ? `<span>节点所在：${meta.countryName || '境外'} · 跨境气源/入境节点</span><br>` : ''}
+      <span>坐标精度：${meta.coordinateAccuracyLabel || '公开资料代表坐标（示意）'}</span><br>
+      <span>资料日期：${meta.sourceDate || '未知'}</span><br>`
+    : ''
+  const industryLine = meta.entityType === 'industry-location'
+    ? `<span>地点类型：${meta.locationType || '工业地点'}</span><br>
+      ${Array.isArray(meta.locationTypes) && meta.locationTypes.length > 1 ? `<span>合并类型：${meta.locationTypes.join('、')}</span><br>` : ''}
+      ${meta.country ? `<span>国家/地区：${meta.country}</span><br>` : ''}
+      ${Number(meta.representedCount || meta.sourceRecordCount || 1) > 1 ? `<span>代表源记录：${Number(meta.representedCount || meta.sourceRecordCount).toLocaleString('zh-CN')} 条</span><br>` : ''}
+      ${meta.coordinateStatus && meta.coordinateStatus !== 'valid' ? `<span>坐标质量：${meta.coordinateStatus}</span><br>` : ''}
+      ${meta.sourceDetail ? `<span>来源详情：${meta.sourceDetail}</span><br>` : ''}`
+    : ''
   return `<div style="font-family:Microsoft YaHei,sans-serif;font-size:12px;line-height:1.8;color:#dffbff">
     <strong>${meta.name || '地图对象'}</strong><br>
     <span>${meta.subtitle || '物资态势节点'}</span><br>
@@ -472,6 +1136,9 @@ function buildDescription(meta) {
     ${aggregationLine}
     ${routeCountLine}
     ${routeSourcesLine}
+    ${pipelineLine}
+    ${pipelineNodeLine}
+    ${industryLine}
     ${newsClusterLine}
     ${newsSourcesLine}
     <span>指标：${meta.metric || meta.status || '持续监测'}</span><br>
@@ -485,33 +1152,39 @@ export function getPickedEntityMeta(picked) {
   return entity?.__mapMeta || null
 }
 
+export function getPickedClusterMeta(picked) {
+  const candidates = [picked?.id, picked?.primitive?.id, picked?.primitive]
+  for (const candidate of candidates) {
+    if (candidate?.__mapCluster) return candidate.__mapCluster
+    if (Array.isArray(candidate) && candidate.__mapCluster) return candidate.__mapCluster
+  }
+  return null
+}
+
 export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {}) {
   const dataSources = new Map()
   const visibility = new Map(DEFAULT_VISIBLE)
+  const flowTrailPrimitive = createFlowTrailPrimitive(viewer)
   let currentMode = '3d'
   const loadedLayers = new Set()
   let worldDataSource = null
   let provinceDataSource = null
   let updateToken = 0
   let currentFilters = {}
-  let routeParticlesActive = false
   let routeDisplayMode = 'partial'
+  let highlightedRouteId = null
   let latestRouteSnapshot = null
   const renderedLayerKeys = new Map()
   const layerSnapshots = new Map()
   const layerAvailability = new Map()
 
-  function requestRouteAnimationRender() {
-    if (routeParticlesActive && dataSources.get('trade-route')?.show) viewer.scene.requestRender?.()
-  }
-
-  viewer.clock?.onTick?.addEventListener(requestRouteAnimationRender)
-
   function getLayerEntityCount(layerId) {
     if (layerId === 'base') {
       return (worldDataSource?.entities?.values?.length || 0) + (provinceDataSource?.entities?.values?.length || 0)
     }
-    return dataSources.get(layerId)?.entities?.values?.length || 0
+    return (dataSources.get(layerId)?.entities?.values || [])
+      .filter(entity => !entity.__mapRipple)
+      .length
   }
 
   function isLayerAvailableInMode(layerId) {
@@ -521,6 +1194,16 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
 
   function isLayerVisible(layerId) {
     return visibility.get(layerId) !== false && isLayerAvailableInMode(layerId)
+  }
+
+  function requestPointAnimationFrame() {
+    if (prefersReducedMotion()) return
+    const hasVisiblePointData = MAP_LAYER_CATALOG.some(layer => (
+      layer.kind === 'point'
+      && isLayerVisible(layer.id)
+      && (dataSources.get(layer.id)?.entities?.values?.length || 0) > 0
+    ))
+    if (hasVisiblePointData) viewer.scene.requestRender?.()
   }
 
   function notifyStats() {
@@ -534,11 +1217,32 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     viewer.scene.requestRender?.()
   }
 
+  function attachClusterMeta(target, meta) {
+    if (!target || typeof target !== 'object') return
+    try {
+      Object.defineProperty(target, '__mapCluster', {
+        configurable: true,
+        enumerable: false,
+        value: meta,
+        writable: true,
+      })
+    } catch {
+      // Cesium's primitive wrappers are normally extensible. If a future
+      // release freezes one, the source entities still keep their metadata.
+    }
+  }
+
+  function disableIndustryClustering(dataSource) {
+    if (!dataSource?.clustering) return
+    dataSource.clustering.enabled = false
+  }
+
   function getDataSource(id) {
     if (dataSources.has(id)) return dataSources.get(id)
     const dataSource = new Cesium.CustomDataSource(`material-${id}`)
     viewer.dataSources.add(dataSource)
     dataSource.show = isLayerVisible(id)
+    if (isIndustryLocationLayer(id)) disableIndustryClustering(dataSource)
     dataSources.set(id, dataSource)
     return dataSource
   }
@@ -570,13 +1274,31 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     // so points on the far side are still correctly occluded.
     const pointHeight = number(meta.height ?? options.height, 12000)
     const labelText = options.showLabel ? (meta.labelText || buildNodeLabelText(meta)) : ''
+    const pulseEnabled = Boolean(options.pulse) && !prefersReducedMotion()
+    const pulseEpoch = pulseEnabled ? Cesium.JulianDate.clone(viewer.clock.currentTime) : null
+    const pulsePeriod = RIPPLE_PERIOD_SECONDS
+    const pulsePhase = Number.isFinite(Number(options.pulsePhase)) ? Number(options.pulsePhase) : 0
+    const pulseState = pulseEnabled
+      ? (time) => {
+          const elapsed = Cesium.JulianDate.secondsDifference(time, pulseEpoch)
+          return ((elapsed / pulsePeriod + pulsePhase) % 1 + 1) % 1
+        }
+      : null
+    const basePixelSize = number(meta.pixelSize, options.pixelSize || 7)
+    const baseAlpha = clamp(number(meta.alpha, 0.92), 0, 1)
+    const pulseVisible = typeof options.pulseVisible === 'function'
+      ? options.pulseVisible
+      : () => true
     const entity = dataSource.entities.add({
       id: meta.id || `${options.layerId || 'map'}-${meta.name}`,
       name: meta.name,
       position: Cesium.Cartesian3.fromDegrees(meta.lon, meta.lat, pointHeight),
       point: {
-        pixelSize: number(meta.pixelSize, options.pixelSize || 7),
-        color: cssColor(color, number(meta.alpha, 0.92)),
+        // Keep the location marker stable. In 2D only the outer ripple rings
+        // animate, so the map reads as a propagation effect rather than a
+        // blinking point.
+        pixelSize: basePixelSize,
+        color: cssColor(color, baseAlpha),
         outlineColor: cssColor('#e8fbff', 0.78),
         outlineWidth: 1,
         // Keep depth testing enabled so points on the globe's far side are occluded.
@@ -610,30 +1332,55 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       } : {}),
       description: buildDescription(meta),
     })
-    return attachMeta(entity, meta)
-  }
+    attachMeta(entity, meta)
 
-  function addEllipse(dataSource, item, options = {}) {
-    const meta = pointMeta(item, options)
-    if (!hasValidCoordinates(meta)) return null
-    const color = meta.color || options.color || '#ffab40'
-    const radius = number(meta.radius, options.radius || 260000)
-    const entity = dataSource.entities.add({
-      id: `${meta.id || `${options.layerId || 'heatmap'}-${meta.name}`}-area`,
-      name: meta.name,
-      position: Cesium.Cartesian3.fromDegrees(meta.lon, meta.lat, 1000),
-      ellipse: {
-        semiMajorAxis: radius,
-        semiMinorAxis: radius * 0.68,
-        material: cssColor(color, number(meta.alpha, 0.18)),
-        outline: true,
-        outlineColor: cssColor(color, 0.65),
-        outlineWidth: 1,
-        height: 1000,
-      },
-      description: buildDescription(meta),
-    })
-    return attachMeta(entity, meta)
+    if (pulseState) {
+      // Three independent billboards form a continuous outward wave in both
+      // projections. The phase offset keeps one ring starting while the
+      // previous rings fade, while the center point remains stable.
+      for (let ringIndex = 0; ringIndex < RIPPLE_RING_COUNT; ringIndex += 1) {
+        const ringPhase = (pulsePhase + ringIndex / RIPPLE_RING_COUNT) % 1
+        const rippleState = (time) => {
+          const elapsed = Cesium.JulianDate.secondsDifference(time, pulseEpoch)
+          return ((elapsed / pulsePeriod + ringPhase) % 1 + 1) % 1
+        }
+        const rippleEntity = dataSource.entities.add({
+          id: `${entity.id}-ripple-${ringIndex}`,
+          name: meta.name,
+          position: entity.position,
+          billboard: {
+            image: pulseRingImage(color),
+            width: RIPPLE_BASE_SIZE,
+            height: RIPPLE_BASE_SIZE,
+            show: new Cesium.CallbackProperty(() => pulseVisible(), false),
+            scale: new Cesium.CallbackProperty((time) => {
+              const progress = rippleState(time)
+              return 0.16 + progress * 2.05
+            }, false),
+            color: new Cesium.CallbackProperty((time) => {
+              const progress = rippleState(time)
+              return cssColor('#ffffff', 0.72 * Math.pow(1 - progress, 1.28))
+            }, false),
+            verticalOrigin: Cesium.VerticalOrigin.CENTER,
+            horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+            // The ring is a screen-facing signal in both 2D and 3D. Keep it
+            // legible at the world overview while allowing it to shrink
+            // naturally on zoom.
+            scaleByDistance: new Cesium.NearFarScalar(1.0e5, 1.0, 1.2e7, 0.52),
+            disableDepthTestDistance: 0,
+          },
+        })
+        attachMeta(rippleEntity, meta)
+        Object.defineProperty(rippleEntity, '__mapRipple', {
+          configurable: true,
+          enumerable: false,
+          value: true,
+          writable: false,
+        })
+      }
+    }
+
+    return entity
   }
 
   function addLabel(dataSource, item, options = {}) {
@@ -662,50 +1409,16 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     return attachMeta(entity, meta)
   }
 
-  function addFlowParticle(dataSource, positions, routeMeta, color, routeIndex, particleIndex) {
-    const epoch = Cesium.JulianDate.clone(viewer.clock.currentTime)
-    const cycleSeconds = 7.5 + (routeIndex % 5) * 0.8
-    const phase = (routeIndex * 0.17 + particleIndex * 0.5) % 1
-    const position = new Cesium.CallbackPositionProperty((time, result) => {
-      const elapsed = Cesium.JulianDate.secondsDifference(time, epoch)
-      const fraction = ((elapsed / cycleSeconds + phase) % 1 + 1) % 1
-      return interpolateArcPosition(positions, fraction, result)
-    }, false)
-    const particle = dataSource.entities.add({
-      id: `${routeMeta.id}-flow-${particleIndex}`,
-      name: `${routeMeta.name} · 流向粒子`,
-      position,
-      billboard: {
-        image: dropletImage(color),
-        width: particleIndex === 0 ? 18 : 14,
-        height: particleIndex === 0 ? 26 : 20,
-        scaleByDistance: new Cesium.NearFarScalar(1.0e5, 1.12, 1.2e7, 0.58),
-        translucencyByDistance: new Cesium.NearFarScalar(1.0e5, 1, 1.5e7, 0.52),
-        verticalOrigin: Cesium.VerticalOrigin.CENTER,
-        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
-        color: cssColor('#ffffff', 0.98),
-        // Keep the flow visible only on the front side of the globe.
-        disableDepthTestDistance: 0,
-      },
-      description: buildDescription(routeMeta),
-    })
-    attachMeta(particle, routeMeta)
-  }
-
-  function addRoute(dataSource, route, routeIndex = 0) {
+  function addRoute(dataSource, route) {
     const normalized = normalizeRoute(route)
-    if (!normalized) return 0
+    if (!normalized) return null
     const color = getRouteColor(normalized)
-    const amount = clamp(number(normalized.amount ?? normalized.quantity ?? normalized.tradeValue ?? normalized.volume ?? normalized.value, 800), 300, 5000)
-    // Keep high-volume routes legible without letting them dominate the
-    // satellite texture. The route color still carries the risk/commodity
-    // meaning, while the dash rhythm stays consistent across routes.
-    const width = clamp(1.7 + amount / 2600, 2.1, 3.4)
-    const lineAlpha = normalized.riskLevel === 'high'
-      ? 0.96
-      : normalized.riskLevel === 'medium'
-        ? 0.9
-        : 0.84
+    const amount = Math.max(0, routeAmount(normalized))
+    const width = clamp(
+      0.8 + Math.log10(Math.max(amount, 1)) * 0.1,
+      FLOW_ROUTE_BASE_WIDTH_MIN,
+      FLOW_ROUTE_BASE_WIDTH_MAX,
+    )
     const positions = buildArcPositions(normalized)
     const routeMeta = {
       ...normalized,
@@ -721,17 +1434,10 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       polyline: {
         positions,
         width,
-        arcType: Cesium.ArcType.NONE,
-        material: new Cesium.PolylineDashMaterialProperty({
-          color: cssColor(color, lineAlpha),
-          // Use a transparent gap so the line reads as a deliberate route,
-          // rather than a dim continuous stroke over the map imagery.
-          gapColor: Cesium.Color.TRANSPARENT,
-          // A compact 4-on / 4-off rhythm remains visible at dashboard scale
-          // and does not create oversized red blocks on long arcs.
-          dashLength: 22,
-          dashPattern: 0xFF00,
-        }),
+        // Cesium 1.144 accepts GEODESIC/RHUMB only. The sampled elevated
+        // positions still preserve the existing trade-route arc profile.
+        arcType: Cesium.ArcType.GEODESIC,
+        material: dashedRouteMaterial(color),
         clampToGround: false,
       },
       description: buildDescription({
@@ -742,21 +1448,58 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       }),
     })
     attachMeta(entity, routeMeta)
+    return { id: routeMeta.id, positions, color, amount }
+  }
 
-    const particleLimit = routeDisplayMode === 'full' ? MAX_FULL_FLOW_PARTICLES : MAX_ANIMATED_ROUTES
-    const particleCount = routeIndex < particleLimit ? routeParticleCount(normalized) : 0
-    for (let particleIndex = 0; particleIndex < particleCount; particleIndex += 1) {
-      addFlowParticle(dataSource, positions, routeMeta, color, routeIndex, particleIndex)
+  function addPipeline(dataSource, pipeline) {
+    const normalized = normalizePipeline(pipeline)
+    if (!normalized) return null
+    const color = normalized.color || '#ffab40'
+    const linePositions = buildPipelinePositions(normalized)
+    const particlePositions = buildPipelineParticlePositions(normalized)
+    const pipelineMeta = {
+      ...normalized,
+      entityType: 'pipeline',
+      name: normalized.name || `${normalized.from.name} → ${normalized.to.name}`,
+      subtitle: normalized.subtitle || `${normalized.system || '中国天然气主干管网'} · 已投运 · 主干管网示意`,
+      lon: normalized.to.lon,
+      lat: normalized.to.lat,
     }
-    return particleCount
+    const entity = dataSource.entities.add({
+      id: normalized.id,
+      name: pipelineMeta.name,
+      polyline: {
+        positions: linePositions,
+        width: PIPELINE_BASE_WIDTH,
+        // Ground-clamped trunk lines follow the supported geodesic segment
+        // interpolation between each representative path node.
+        arcType: Cesium.ArcType.GEODESIC,
+        material: dashedRouteMaterial(color),
+        clampToGround: true,
+      },
+      description: buildDescription(pipelineMeta),
+    })
+    attachMeta(entity, pipelineMeta)
+
+    if (!pipelineMeta.nominalDirection && !pipelineMeta.direction) return null
+    return {
+      id: pipelineMeta.id,
+      positions: particlePositions,
+      color,
+      amount: routeAmount(normalized),
+    }
   }
 
   function styleCountryEntity(entity) {
     if (!entity.polygon) return
     const name = entityName(entity)
+    const countryCode = String(entityPropertyValue(entity, 'countryCode') || entityPropertyValue(entity, 'country_code') || '').trim()
+    const focus = polygonFocusMeta(entity)
     const isChina = /^China$/i.test(name) || /中国/.test(name)
-    // Outlines carry the boundary information. Keeping the polygon fill off
-    // avoids expensive translucent country geometry on low-memory GPUs.
+    // Keep the fill off. Rendering all 285 country multipolygon surfaces as
+    // translucent geometry can overflow Cesium's polygon worker on complex
+    // borders. MapChart performs deterministic GeoJSON coordinate hit
+    // testing for interior clicks, while the outline remains lightweight.
     entity.polygon.fill = false
     entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.TRANSPARENT)
     entity.polygon.outline = true
@@ -767,6 +1510,9 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       entityType: 'country',
       id: `country-${name}`,
       name,
+      atlasName: name,
+      countryCode,
+      ...focus,
       subtitle: isChina ? '中国 · 重点区域' : '国家行政区域',
       metric: isChina ? '重点监测区域' : '行政边界',
       source: '行政边界底图',
@@ -831,58 +1577,95 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
 
   function renderLayer(layerId, items, filters, payload = null, { notify = true } = {}) {
     if (layerId === 'base') return
+    // Live database responses and older local snapshots can both contain
+    // repeated GDACS names. Keep one marker per named event before any
+    // Cesium entities, snapshots or layer statistics are produced.
+    if (layerId === 'risk') items = selectMostSevereRisks(items)
     const dataSource = getDataSource(layerId)
     clearDataSource(layerId)
 
     if (layerId === 'trade-route') {
       latestRouteSnapshot = { items, filters, payload }
-      routeParticlesActive = false
-      let particleCount = 0
-      const visibleRoutes = selectVisibleRoutes(items, routeDisplayMode)
-      visibleRoutes.forEach((route, routeIndex) => {
-        particleCount += addRoute(dataSource, route, routeIndex)
-      })
-      const endpointNodes = aggregateRouteEndpoints(visibleRoutes, routeDisplayMode)
-      const endpointScale = createNodeValueScale(endpointNodes)
-      endpointNodes.forEach((node, index) => {
-        addPoint(dataSource, {
-          ...node,
-          color: node.endpointRole === 'origin' ? '#69f0ae' : '#02fff6',
-        }, {
-          layerId,
-          pixelSize: getNodePixelSize(getNodeNumericValue(node), endpointScale, {
-            minSize: 8,
-            maxSize: 16,
-            fallbackSize: 9,
-          }),
-          // In 2D the endpoint label is the visible value readout. In 3D it
-          // remains available through the click/hover detail card.
-          showLabel: currentMode === '2d',
-          labelOffsetX: 8,
-          labelOffsetY: -12 - (index % 3) * 11,
+      flowTrailPrimitive.setRoutes([])
+      const selectedCommodity = String(filters?.commodity || payload?.filters?.commodity || '').trim().toLowerCase()
+      const isNaturalGasRequest = selectedCommodity === 'natural_gas' || selectedCommodity === '天然气'
+      const isLegacyNaturalGasPayload = Array.isArray(items) && items.some(item => (
+        item?.routeSource === 'natural_gas_aggregate' || item?.mappingStatus === 'natural-gas-aggregate'
+      ))
+      if (isPipelineNetworkPayload(payload)) {
+        const pipelines = (Array.isArray(items) ? items : [])
+          .map(normalizePipeline)
+          .filter(Boolean)
+        const flowRoutes = pipelines.map(pipeline => addPipeline(dataSource, pipeline)).filter(Boolean)
+        const nodes = new Map()
+        pipelines.forEach((pipeline) => {
+          pipeline.path.forEach((node, nodeIndex) => {
+            if (!node.hub && nodeIndex !== 0 && nodeIndex !== pipeline.path.length - 1) return
+            const foreign = isForeignPipelineNode(node)
+            const key = `${foreign ? 'foreign:' : 'china:'}${endpointIdentity(node)}`
+            const current = nodes.get(key) || {
+              ...node,
+              entityType: 'pipeline-node',
+              nodeType: foreign ? 'pipeline-border-node' : (node.nodeType || 'pipeline-node'),
+              isForeign: foreign,
+              name: node.name,
+              metric: foreign ? '跨境气源节点' : '管网枢纽',
+              subtitle: foreign ? '境外气源端/跨境入境节点 · 天然气主干管网' : '中国天然气主干管网枢纽',
+              color: foreign ? '#ff8c42' : '#ffd166',
+              pipelineNames: [],
+              routeIds: [],
+              source: pipeline.source,
+              sourceUrl: pipeline.sourceUrl,
+              sourceDate: pipeline.sourceDate,
+              detailNote: pipeline.detailNote,
+            }
+            if (!current.pipelineNames.includes(pipeline.name)) current.pipelineNames.push(pipeline.name)
+            if (!current.routeIds.includes(pipeline.id)) current.routeIds.push(pipeline.id)
+            nodes.set(key, current)
+          })
         })
-      })
-      routeParticlesActive = particleCount > 0
-    } else if (layerId === 'price' || layerId === 'supply-demand') {
-      const pointItems = items.filter(item => hasValidCoordinates(pointMeta(item)))
-      const valueScale = createNodeValueScale(pointItems)
-      pointItems.forEach((item, index) => {
-        addEllipse(dataSource, item, { layerId, radius: layerId === 'price' ? 290000 : 330000 })
-        addPoint(dataSource, item, {
-          layerId,
-          pixelSize: getNodePixelSize(getNodeNumericValue(item), valueScale, {
-            minSize: 8,
-            maxSize: 16,
-            fallbackSize: 9,
-          }),
-          showLabel: currentMode === '2d',
-          // Price and gap records can share one regional coordinate. Keep
-          // their readouts in separate columns so both real records remain
-          // inspectable instead of painting one unreadable text cluster.
-          labelOffsetX: (layerId === 'supply-demand' ? 116 : 8) + (index % 2) * 18,
-          labelOffsetY: -12 - Math.floor(index / 2) * 30,
+        Array.from(nodes.values()).forEach((node, index) => {
+          addPoint(dataSource, node, {
+            layerId,
+            pixelSize: 9,
+            showLabel: currentMode === '2d',
+            pulse: true,
+            pulseVisible: () => true,
+            pulsePhase: (index % 5) / 5,
+            labelOffsetX: 8,
+            labelOffsetY: -12 - (index % 3) * 11,
+          })
         })
-      })
+        flowTrailPrimitive.setRoutes(flowRoutes)
+      } else if (!isNaturalGasRequest && !isLegacyNaturalGasPayload) {
+        // A legacy cache or proxy must not resurrect the retired natural-gas
+        // country/WORLD flylines. The API normally returns the pipeline branch;
+        // if an old payload slips through, keep the layer empty until refresh.
+        const visibleRoutes = selectVisibleRoutes(items, routeDisplayMode)
+        const flowRoutes = visibleRoutes.map(route => addRoute(dataSource, route)).filter(Boolean)
+        const endpointNodes = aggregateRouteEndpoints(visibleRoutes, routeDisplayMode)
+        const endpointScale = createNodeValueScale(endpointNodes)
+        endpointNodes.forEach((node, index) => {
+          addPoint(dataSource, node, {
+            layerId,
+            pixelSize: getNodePixelSize(getNodeNumericValue(node), endpointScale, {
+              minSize: 5,
+              maxSize: 9,
+              fallbackSize: 6,
+            }),
+            // In 2D the endpoint label is the visible value readout. In 3D it
+            // remains available through the click/hover detail card.
+            showLabel: currentMode === '2d',
+            pulse: true,
+            pulseVisible: () => true,
+            pulsePhase: (index % 5) / 5,
+            labelOffsetX: 8,
+            labelOffsetY: -12 - (index % 3) * 11,
+          })
+        })
+        flowTrailPrimitive.setRoutes(flowRoutes)
+      }
+      flowTrailPrimitive.setVisible(isLayerVisible('trade-route'))
     } else if (layerId === 'label') {
       items.forEach(item => addLabel(dataSource, item, { layerId }))
     } else if (layerId === 'news-event') {
@@ -891,10 +1674,15 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       // painting every duplicate article at the same coordinate.
       items
         .filter(item => hasValidCoordinates(pointMeta(item)))
-        .forEach(item => {
+        .forEach((item, index) => {
           const articleCount = Math.max(1, Number(item?.articleCount || item?.clusterSize || 1))
           const pixelSize = clamp(9 + Math.log2(articleCount + 1) * 2.4, 10, 20)
-          addPoint(dataSource, item, { layerId, pixelSize })
+          addPoint(dataSource, item, {
+            layerId,
+            pixelSize,
+            pulse: true,
+            pulsePhase: (index % 12) / 12,
+          })
         })
     } else {
       const pointItems = layerId === 'weather'
@@ -909,25 +1697,56 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
               ...item,
               color: weatherColor(item?.value, metric, minimum, maximum),
             }))
-          })()
+        })()
+        : layerId === 'risk'
+          ? items.map(item => ({
+              ...item,
+              // Normalize stale/local payload colors from the risk level so a
+              // disaster marker never inherits an industrial location color.
+              color: getDisasterRiskColor(item),
+            }))
+          : isIndustryLocationLayer(layerId)
+            ? items.map(item => ({
+                ...item,
+                // Older cached responses may contain the former amber mine
+                // colors. Always apply the layer's current semantic palette.
+                color: getIndustryLocationColor(item),
+              }))
         : items
-      const validPointItems = pointItems.filter(item => hasValidCoordinates(pointMeta(item)))
-      const valueScale = layerId === 'weather' || layerId === 'risk'
-        ? null
-        : createNodeValueScale(validPointItems)
-      validPointItems.forEach((item, index) => addPoint(dataSource, item, {
+      const mappablePointItems = pointItems.filter(item => hasValidCoordinates(pointMeta(item)))
+      const serverTopPercent = payload?.filters?.topPercent
+      const industryAlreadyRanked = isIndustryLocationLayer(layerId)
+        && serverTopPercent !== null
+        && serverTopPercent !== undefined
+        && Number.isFinite(Number(serverTopPercent))
+      const industryIsBoundedPage = isIndustryLocationLayer(layerId)
+        && payload?.filters
+        && Object.prototype.hasOwnProperty.call(payload.filters, 'topPercent')
+        && payload.filters.topPercent === null
+      const industryIsSampled = isIndustryLocationLayer(layerId)
+        && ['overview', 'viewport'].includes(String(payload?.filters?.sampling || '').toLowerCase())
+      const validPointItems = isIndustryLocationLayer(layerId)
+        ? ((industryAlreadyRanked || industryIsBoundedPage || industryIsSampled) ? mappablePointItems : selectTopIndustryLocations(mappablePointItems))
+        : mappablePointItems
+      const renderPointItems = isIndustryLocationLayer(layerId)
+        ? mergeIndustryLocationItems(validPointItems)
+        : validPointItems
+      renderPointItems.forEach((item, index) => addPoint(dataSource, item, {
         layerId,
         pixelSize: layerId === 'risk'
           ? 10
-          : getNodePixelSize(getNodeNumericValue(item), valueScale, {
-            minSize: 8,
-            maxSize: 15,
-            fallbackSize: layerId === 'production' ? 9 : 8,
-          }),
+          : isIndustryLocationLayer(layerId)
+            ? INDUSTRY_LOCATION_POINT_SIZE
+            : 8,
+        // Industrial locations are static reference points. Animated rings
+        // multiply every source point into four entities and make dense
+        // mining regions look like a solid glow.
+        pulse: !isIndustryLocationLayer(layerId),
+        pulsePhase: (index % 12) / 12,
         // Risk events are intentionally kept as colour-coded markers; the
         // complete source record is shown on hover/click so 100-event views
         // do not become an unreadable wall of text.
-        showLabel: currentMode === '2d' && !['risk', 'news-event'].includes(layerId),
+        showLabel: currentMode === '2d' && !['risk', 'news-event'].includes(layerId) && !isIndustryLocationLayer(layerId),
         labelOffsetX: 8,
         labelOffsetY: -12 - Math.floor(index / 2) * 30,
       }))
@@ -985,6 +1804,11 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       item?.riskLevel,
       item?.eventType,
       item?.articleCount,
+      item?.representedCount,
+      item?.sourceRecordCount,
+      Array.isArray(item?.sourceRecordIds) ? item.sourceRecordIds.join(',') : item?.sourceRecordIds,
+      Array.isArray(item?.locationTypes) ? item.locationTypes.join(',') : item?.locationTypes,
+      item?.sampled,
       item?.clusterReason,
       Array.isArray(item?.sourceNames) ? item.sourceNames.join(',') : item?.sourceNames,
       Array.isArray(item?.members) ? item.members.map(member => member?.id || member?.url).join(',') : '',
@@ -1010,9 +1834,22 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       item?.to?.category || item?.destination?.category,
       item?.to?.province || item?.destination?.province,
       item?.to?.city || item?.destination?.city,
+      item?.representation,
+      item?.entityType,
+      item?.system,
+      item?.statusCode,
+      item?.nominalDirection,
+      item?.coordinateAccuracy,
+      item?.sourceDate,
+      Array.isArray(item?.path) ? item.path.map(node => [node?.id, node?.lon ?? node?.longitude, node?.lat ?? node?.latitude]).join(',') : '',
     ].map(value => String(value ?? '')).join(':')).join('|')
     const mappingKey = layerId === 'trade-route'
-      ? JSON.stringify(payload?.mappingStats || {})
+      ? JSON.stringify({
+        ...(payload?.mappingStats || {}),
+        representation: payload?.representation,
+        pipelineStats: payload?.pipelineStats,
+        asOf: payload?.asOf,
+      })
       : layerId === 'news-event'
         ? JSON.stringify({
           status: payload?.status,
@@ -1026,6 +1863,7 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
           paidTrigger: payload?.filters?.paidTrigger || payload?.providerState?.paidTrigger,
           providerRuns: payload?.providerRuns || payload?.providerState?.runs || [],
           warnings: payload?.warnings || [],
+          wordCloud: payload?.wordCloud || null,
         })
         : ''
     // A scope change can legitimately return the same row set (for example,
@@ -1040,8 +1878,8 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     try {
       const remote = await fetchMapLayer(layerId, filters)
       if (token !== updateToken) return false
-      if (layerId !== 'news-event' && remote?.provider && !['mysql', 'local-snapshot'].includes(remote.provider)) {
-        throw new Error('地图接口返回了非 MySQL 数据源')
+      if (layerId !== 'news-event' && remote?.provider && !['mysql', 'local-snapshot', 'official-reference'].includes(remote.provider)) {
+        throw new Error('地图接口返回了未支持的数据源')
       }
       if (layerId !== 'news-event' && remote?.status === 'unavailable') {
         throw new Error('地图数据库不可用')
@@ -1086,16 +1924,21 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     }
   }
 
-  async function update(filters = {}) {
+  async function update(filters = {}, { skipLayerIds = [] } = {}) {
     currentFilters = { ...currentFilters, ...filters }
     const token = ++updateToken
+    const skipped = new Set(Array.isArray(skipLayerIds) ? skipLayerIds : [])
     const layerIds = MAP_LAYER_CATALOG
       .filter(layer => layer.id !== 'base')
       .filter(layer => isLayerAvailableInMode(layer.id))
-      // Hidden layers are intentionally not fetched. This keeps a 2D scene
-      // responsive when the user switches commodity or time while retaining
-      // the layer definition for a later on-demand toggle.
-      .filter(layer => visibility.get(layer.id) !== false)
+      // Time-independent layers keep their accepted snapshot when the
+      // dashboard year changes. If a skipped layer has not loaded yet, keep
+      // its first request so a racing initial refresh cannot leave it empty.
+      .filter(layer => !skipped.has(layer.id) || !loadedLayers.has(layer.id))
+      // Hidden layers are intentionally not fetched, except for information
+      // layers in 2D. The news centre is a resident page surface: its data
+      // must stay current even when the user hides only the Cesium markers.
+      .filter(layer => visibility.get(layer.id) !== false || (currentMode === '2d' && layer.role === 'information'))
       .map(layer => layer.id)
     await Promise.all(layerIds.map(layerId => loadLayer(layerId, currentFilters, token, { notify: false })))
     if (token === updateToken) notifyStats()
@@ -1107,6 +1950,7 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     if (!['3d', '2d'].includes(normalized)) return currentMode
     if (currentMode === normalized) return currentMode
     currentMode = normalized
+    flowTrailPrimitive.setMode(normalized)
     // Labels are intentionally materialized only for the 2D projection. A
     // mode change is local work: reuse the already accepted real payloads
     // instead of refetching every layer.
@@ -1137,6 +1981,7 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     }
     const dataSource = dataSources.get(layerId)
     if (dataSource) dataSource.show = isLayerVisible(layerId)
+    if (layerId === 'trade-route') flowTrailPrimitive.setVisible(isLayerVisible(layerId))
     notifyStats()
     // Every layer is loaded lazily on first enable, so a newly selected layer
     // uses the same database snapshot in both projections.
@@ -1171,6 +2016,7 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     dataSources.forEach((dataSource, id) => {
       dataSource.show = isLayerVisible(id)
     })
+    flowTrailPrimitive.setVisible(isLayerVisible('trade-route'))
     if (worldDataSource) worldDataSource.show = isLayerVisible('base')
     if (provinceDataSource) provinceDataSource.show = isLayerVisible('base')
     notifyStats()
@@ -1178,7 +2024,10 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     const token = ++updateToken
     const layerIdsToLoad = MAP_LAYER_CATALOG
       .filter(layer => layer.id !== 'base')
-      .filter(layer => requested.has(layer.id) && isLayerAvailableInMode(layer.id))
+      // The information centre is independent from marker visibility. Keep
+      // loading its snapshot in 2D so switching off the news points cannot
+      // blank or freeze the resident centre.
+      .filter(layer => (requested.has(layer.id) || (currentMode === '2d' && layer.role === 'information')) && isLayerAvailableInMode(layer.id))
       .map(layer => layer.id)
     await Promise.all(layerIdsToLoad.map(layerId => loadLayer(layerId, currentFilters, token, { notify: false })))
     if (token === updateToken) notifyStats()
@@ -1206,6 +2055,10 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
       if (availability === 'disabled') {
         visibility.set(layerId, false)
         clearDataSource(layerId)
+        if (layerId === 'trade-route') {
+          flowTrailPrimitive.setRoutes([])
+          flowTrailPrimitive.setVisible(false)
+        }
         loadedLayers.delete(layerId)
         renderedLayerKeys.delete(layerId)
       }
@@ -1238,10 +2091,18 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     return routeDisplayMode
   }
 
+  function setHighlightedRoute(routeId) {
+    const normalized = routeId === null || routeId === undefined || routeId === '' ? null : String(routeId)
+    if (highlightedRouteId === normalized) return highlightedRouteId
+    highlightedRouteId = normalized
+    viewer.scene.requestRender?.()
+    return highlightedRouteId
+  }
+
   function destroy() {
     updateToken += 1
-    routeParticlesActive = false
-    viewer.clock?.onTick?.removeEventListener(requestRouteAnimationRender)
+    viewer.clock.onTick.removeEventListener(requestPointAnimationFrame)
+    flowTrailPrimitive.destroy()
     dataSources.forEach(dataSource => viewer.dataSources.remove(dataSource, true))
     if (worldDataSource) viewer.dataSources.remove(worldDataSource, true)
     if (provinceDataSource) viewer.dataSources.remove(provinceDataSource, true)
@@ -1252,6 +2113,7 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     provinceDataSource = null
   }
 
+  viewer.clock.onTick.addEventListener(requestPointAnimationFrame)
   notifyStats()
   return {
     setWorldGeoJson,
@@ -1266,6 +2128,7 @@ export function createMapLayerRegistry(viewer, { onLayerStats, onLayerData } = {
     applyCatalog,
     getCatalog,
     setRouteDisplayMode,
+    setHighlightedRoute,
     destroy,
   }
 }

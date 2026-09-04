@@ -13,23 +13,9 @@
 
         <div class="news-source-body">
           <div class="news-source-summary">
-            <span>已启用 {{ enabledProviderIds.length }} 个检索服务 · 来源归类不参与筛选</span>
+            <span>已启用 {{ enabledProviderIds.length }} 个检索服务</span>
             <button type="button" class="news-source-reset" @click="resetConfiguration">恢复全部默认</button>
           </div>
-
-          <section class="news-source-policy">
-            <div class="news-source-group-heading"><span>检索策略</span><small>免费优先</small></div>
-            <label class="news-source-policy-row">
-              <span>免费结果不足时补充付费源</span>
-              <select :value="paidTrigger" aria-label="付费来源触发阈值" @change="setPaidTrigger(Number($event.target.value))">
-                <option :value="10">不足 10 条</option>
-                <option :value="15">不足 15 条</option>
-                <option :value="20">不足 20 条</option>
-                <option :value="30">补足至 30 条</option>
-              </select>
-            </label>
-            <p class="news-source-note">资讯固定展示近 2 天；商品、关键词和资讯类型不参与筛选。相似报道或同来源同位置报道会聚合到同一个看板位置。</p>
-          </section>
 
           <section v-for="group in providerGroups" :key="group.id" class="news-source-group">
             <div class="news-source-group-heading">
@@ -100,7 +86,6 @@
                 <div class="news-source-info">
                   <strong>{{ source.name }}</strong>
                   <small>{{ source.domain }}<em v-if="source.custom">自定义</em></small>
-                  <small class="news-source-nofilter">地图点位保留同源聚合，底部资讯按单条展示</small>
                 </div>
                 <div class="news-source-order">
                   <button type="button" :disabled="index === 0" aria-label="上移来源" @click="moveSource(source.id, 'up')">↑</button>
@@ -140,7 +125,6 @@
               <div class="news-source-info">
                 <strong>{{ feed.name }} <em>{{ feed.preset ? '预置' : (feed.sourceType === 'video-feed' ? (feed.platform === 'youtube' ? 'YouTube' : '视频') : 'RSS') }}</em></strong>
                 <small>{{ feed.url }}</small>
-                <small class="news-source-nofilter">{{ (feed.mediaCapabilities || []).join(' · ') }} · 订阅内容只按时间过滤</small>
                 <small v-if="feedMessage[feed.id]" class="news-provider-status">{{ feedMessage[feed.id] }}</small>
               </div>
               <div class="news-source-order">
@@ -176,8 +160,6 @@ const {
   providerGroups,
   enabledProviderIds,
   rssFeeds,
-  paidTrigger,
-  setPaidTrigger,
   setSourceEnabled,
   moveSource,
   addCustomSource: createCustomSource,
@@ -325,10 +307,6 @@ watch(() => props.open, (open) => {
 .news-source-group { margin-bottom: 18px; }
 .news-source-group-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid rgba(0, 180, 255, .13); color: #b6dce5; font-size: 11px; letter-spacing: .7px; }
 .news-source-group-heading small, .news-subgroup-title small { color: #5e8290; font: 9px Consolas, monospace; }
-.news-source-note { margin: 7px 0 0; color: #6c97a5; font-size: 10px; }
-.news-source-policy { margin-bottom: 20px; padding: 12px 14px; border: 1px solid rgba(0, 213, 255, .16); border-radius: 6px; background: rgba(0, 23, 52, .34); }
-.news-source-policy-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #a8d6df; font-size: 11px; }
-.news-source-policy-row select { padding: 5px 7px; border: 1px solid rgba(105, 177, 202, .24); border-radius: 3px; color: #dff8ff; background: rgba(1, 12, 31, .7); font: 10px 'Microsoft YaHei', sans-serif; }
 .news-provider-item, .news-rss-item { display: flex; align-items: flex-start; gap: 9px; padding: 10px 6px; border-bottom: 1px solid rgba(105, 177, 202, .08); }
 .news-provider-item.disabled, .news-rss-item.disabled { opacity: .52; }
 .news-provider-info { min-width: 0; flex: 1; display: grid; gap: 5px; }
@@ -367,7 +345,6 @@ watch(() => props.open, (open) => {
 .news-source-keywords { width: 100%; min-width: 0; padding: 4px 6px; border: 1px solid rgba(105, 177, 202, .18); border-radius: 3px; outline: none; color: #b7dce5; background: rgba(0, 20, 47, .52); font: 10px 'Microsoft YaHei', sans-serif; }
 .news-source-keywords:focus { border-color: rgba(86, 225, 242, .58); }
 .news-source-keywords::placeholder { color: #4f7180; }
-.news-source-nofilter { display: block; margin-top: 5px; color: #5e8290; font-size: 9px; line-height: 1.4; }
 .news-source-add { display: grid; gap: 9px; margin-top: 16px; padding: 14px; border: 1px solid rgba(0, 213, 255, .18); border-radius: 6px; background: rgba(0, 23, 52, .44); }
 .news-source-add label { display: grid; gap: 4px; color: #86afbc; font-size: 10px; }
 .news-source-add input, .news-source-add select { padding: 7px 8px; border: 1px solid rgba(105, 177, 202, .2); border-radius: 3px; outline: none; color: #dff8ff; background: rgba(1, 12, 31, .7); font: 11px 'Microsoft YaHei', sans-serif; }

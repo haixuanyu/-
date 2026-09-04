@@ -1,5 +1,7 @@
 import { onUnmounted, unref, watch } from 'vue'
-import { loadDashboardCharts } from '../state/dashboardChartData.js'
+import { loadDashboardChartBundle, selectDashboardChartWindow } from '../state/dashboardChartData.js'
+import { dashboardBundleRequestKey } from '../api/dashboardApi.js'
+import { markDashboardSelectionStarted } from '../utils/dashboardPerformance.js'
 
 function normalizedIds(value) {
   return Array.isArray(value)
@@ -11,14 +13,20 @@ function normalizedIds(value) {
  * Own the visible dashboard request at page level. Chart slots are renderers;
  * mounting six of them must not create six independent load/watch pipelines.
  */
-export function useDashboardChartBatch(filters, idsSource, enabledSource = true, { debounceMs = 150 } = {}) {
+export function useDashboardChartBatch(
+  filters,
+  idsSource,
+  enabledSource = true,
+  { debounceMs = 40, renderIdsSource = null } = {},
+) {
   let debounceTimer = null
   let started = false
 
   const request = (refresh = false) => {
     if (!unref(enabledSource)) return Promise.resolve(null)
     const ids = normalizedIds(unref(idsSource))
-    return loadDashboardCharts(filters, { ids, refresh })
+    const renderIds = renderIdsSource == null ? ids : normalizedIds(unref(renderIdsSource))
+    return loadDashboardChartBundle(filters, { ids, refresh, auditIds: renderIds })
   }
 
   const schedule = () => {
@@ -28,6 +36,8 @@ export function useDashboardChartBatch(filters, idsSource, enabledSource = true,
       void request(false)
       return
     }
+    const ids = normalizedIds(unref(idsSource))
+    markDashboardSelectionStarted(dashboardBundleRequestKey(filters, ids))
     if (debounceTimer !== null) clearTimeout(debounceTimer)
     debounceTimer = setTimeout(() => {
       debounceTimer = null
@@ -38,8 +48,6 @@ export function useDashboardChartBatch(filters, idsSource, enabledSource = true,
   watch(
     [
       () => filters.commodity,
-      () => filters.time,
-      () => filters.period,
       () => filters.scope,
       () => normalizedIds(unref(idsSource)).join(','),
       () => Boolean(unref(enabledSource)),
@@ -52,6 +60,18 @@ export function useDashboardChartBatch(filters, idsSource, enabledSource = true,
       }
     },
     { immediate: true, flush: 'pre' },
+  )
+
+  // Year/overview changes are a local window selection.  Do not debounce or
+  // issue a request; the bundle loader has already retained every window.
+  watch(
+    () => filters.time,
+    () => {
+      if (!unref(enabledSource)) return
+      const ids = normalizedIds(unref(idsSource))
+      selectDashboardChartWindow(filters, { ids })
+    },
+    { flush: 'pre' },
   )
 
   onUnmounted(() => {

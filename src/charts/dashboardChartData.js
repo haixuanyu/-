@@ -12,7 +12,7 @@ export const chartColors = {
 }
 
 export const CHART_LABEL_FONT_SIZE = 11
-export const CHART_VISUAL_VERSION = 'display-v9'
+export const CHART_VISUAL_VERSION = 'display-v10'
 
 export const chartVisual = Object.freeze({
   animation: { enter: 220, update: 140 },
@@ -181,6 +181,117 @@ const textStyleKeys = new Set([
   'yearLabel',
 ])
 
+const ACCESSIBLE_DATA_LIMIT = 10
+
+function accessibleNumber(value) {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return '无数据'
+  // Keep the label compact while avoiding JavaScript's binary floating-point
+  // tails (for example 99.99999999999999) in screen-reader output.
+  return new Intl.NumberFormat('zh-CN', {
+    useGrouping: false,
+    maximumFractionDigits: 6,
+  }).format(numeric)
+}
+
+function accessibleValue(value) {
+  if (value == null) return '无数据'
+  if (typeof value === 'number') return accessibleNumber(value)
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (!text || /^(?:nan|-?infinity|undefined|null)$/i.test(text)) return '无数据'
+    return text
+  }
+  if (Array.isArray(value)) return value.map(item => accessibleValue(item)).join('、')
+  if (typeof value === 'object') {
+    // ECharts data items commonly use {name, value}; retaining the name makes
+    // the generated description useful without exposing [object Object].
+    if (Object.prototype.hasOwnProperty.call(value, 'value')) {
+      const valueText = accessibleValue(value.value)
+      const name = value.name == null ? '' : String(value.name).trim()
+      return name ? `${name}：${valueText}` : valueText
+    }
+    return '无数据'
+  }
+  return String(value)
+}
+
+function accessibleSeriesValue(value, seriesName) {
+  if (value && typeof value === 'object' && !Array.isArray(value)
+    && Object.prototype.hasOwnProperty.call(value, 'value')
+    && value.name != null
+    && String(value.name).trim() === String(seriesName || '').trim()) {
+    return accessibleValue(value.value)
+  }
+  return accessibleValue(value)
+}
+
+function containsMissingData(value) {
+  if (value == null) return true
+  if (typeof value === 'number') return !Number.isFinite(value)
+  if (Array.isArray(value)) return value.some(item => containsMissingData(item))
+  if (typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'value')) {
+    return containsMissingData(value.value)
+  }
+  return false
+}
+
+function accessibleTitle(option) {
+  const titles = Array.isArray(option?.title) ? option.title : option?.title ? [option.title] : []
+  return titles
+    .map(item => item?.text)
+    .filter(text => text != null && String(text).trim())
+    .map(text => String(text).trim())
+    .join('；')
+}
+
+/**
+ * Give ECharts a deterministic screen-reader description. ECharts' default
+ * aria serializer joins raw data values, which turns null points into the
+ * literal string "NaN". Missing observations are valid for sparse annual
+ * series, so describe them explicitly as "无数据" instead of leaking an
+ * implementation detail to users.
+ */
+export function enhanceChartAccessibility(option) {
+  if (!option || typeof option !== 'object' || Array.isArray(option)) return option
+  const aria = option.aria && typeof option.aria === 'object' ? option.aria : {}
+  const label = aria.label && typeof aria.label === 'object' ? aria.label : {}
+  const existing = typeof label.description === 'string' ? label.description.trim() : ''
+  if (existing) {
+    // Preserve chart-specific descriptions (for example C12) while making
+    // the same guarantee for any custom text supplied by a future builder.
+    const sanitized = existing.replace(/\b(?:NaN|-?Infinity|undefined|null)\b/gi, '无数据')
+    option.aria = { ...aria, enabled: aria.enabled !== false, label: { ...label, description: sanitized } }
+    return option
+  }
+
+  const series = Array.isArray(option.series) ? option.series : option.series ? [option.series] : []
+  if (!series.length) return option
+  const title = accessibleTitle(option)
+  const seriesLabels = series.slice(0, ACCESSIBLE_DATA_LIMIT).map((item, index) => {
+    const name = item?.name ? String(item.name) : `序列${index + 1}`
+    const data = Array.isArray(item?.data) ? item.data : []
+    if (!data.length) return `${name}：无数据`
+    const shown = data.slice(0, ACCESSIBLE_DATA_LIMIT).map(value => accessibleSeriesValue(value, name)).join('；')
+    const omitted = data.length > ACCESSIBLE_DATA_LIMIT ? `；其余 ${data.length - ACCESSIBLE_DATA_LIMIT} 个点省略` : ''
+    return `${name}：${shown}${omitted}`
+  })
+  const omittedSeries = series.length > ACCESSIBLE_DATA_LIMIT ? `；其余 ${series.length - ACCESSIBLE_DATA_LIMIT} 个序列省略` : ''
+  const hasMissing = series.some(item => Array.isArray(item?.data) && item.data.some(containsMissingData))
+  const description = [
+    title,
+    `共 ${series.length} 个序列`,
+    seriesLabels.join('；') + omittedSeries,
+    hasMissing ? '缺失点标记为无数据' : '',
+  ].filter(Boolean).join('。')
+  option.aria = {
+    ...aria,
+    enabled: aria.enabled !== false,
+    label: { ...label, description },
+  }
+  return option
+}
+
 /**
  * Raise the contrast of text supplied by individual chart options without
  * touching the neon series colours or layout. This keeps all chart variants
@@ -219,7 +330,7 @@ export function enhanceChartText(option) {
     return value
   }
 
-  return visit(option)
+  return enhanceChartAccessibility(visit(option))
 }
 
 export const weatherZ = [1.1, 0.8, -0.4, -1.2, -1.7, -1.1, -0.6, 0.2, 0.7, 1.4, 0.9, 0.2, -0.5, -1.3, -0.8, 0.4, 1.2, 1.6, 0.7]

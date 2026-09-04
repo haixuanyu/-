@@ -1,0 +1,2 @@
+source_record_id,locode,role,amount,unit,measure_type,source,source_url,evidence_id,confidence,review_status,reviewed_by
+dfc22393b8f850129343c5bb6f269fa2,CNNHN,destination,11800,metric_ton,quantity,wuhan_gov,https://sw.wuhan.gov.cn/xwdt/202110/t20211021_1799610.shtml,wuhan-2021-10-19-jhdz19-us-corn,0.95,approved,external-source-review

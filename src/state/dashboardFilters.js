@@ -58,6 +58,12 @@ const PERIOD_OPTIONS = [
   { label: '年度', value: 'year' },
 ]
 
+// Period remains an internal compatibility value for the chart builders and
+// API payloads. It is intentionally not a user-facing filter: the visible
+// dashboard window is controlled by TIME and each source reports its own
+// effective frequency in the returned metadata.
+const INTERNAL_DASHBOARD_PERIOD = 'month'
+
 const SCOPE_OPTIONS = [
   { label: '按图表默认', value: '' },
   { label: '美国', value: 'US' },
@@ -69,7 +75,7 @@ const SCOPE_OPTIONS = [
 const filters = reactive({
   time: String(CURRENT_YEAR),
   commodity: 'corn',
-  period: 'month',
+  period: INTERNAL_DASHBOARD_PERIOD,
   // An empty value lets each chart use its documented default scope. An
   // explicit value is useful for same-scope comparisons in the workbench.
   scope: '',
@@ -217,9 +223,9 @@ export function useDashboardFilters() {
   }
 
   function setPeriod(value) {
-    filters.period = typeof value === 'number'
-      ? PERIOD_OPTIONS[value]?.value || filters.period
-      : PERIOD_OPTIONS.some(item => item.value === value) ? value : filters.period
+    // Kept as a no-op for older callers. PERIOD is no longer a selectable
+    // dashboard dimension; changing TIME is the only temporal control.
+    void value
   }
 
   function setScope(value) {

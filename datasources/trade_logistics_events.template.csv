@@ -1,0 +1,1 @@
+external_id,source_record_id,document_type,document_id,flow,commodity,hs_code,foreign_country_code,foreign_country_name,warehouse_id,external_warehouse_ref,amount,unit,measure_type,event_time,domestic_location,customs_district,port_code,transport_mode,source_url,evidence_hash,fetched_at,status

@@ -27,6 +27,14 @@
                   <span class="menu-item-icon" aria-hidden="true">✦</span>
                   <span><strong>{{ started && generatedAt ? '重新生成简报' : '生成简报' }}</strong><small>生成后不会覆盖当前版本</small></span>
                 </button>
+                <button type="button" role="menuitem" :disabled="busy || exporting || !renderHtml" @click="exportWord">
+                  <span class="menu-item-icon" aria-hidden="true">▤</span>
+                  <span><strong>导出 Word</strong><small>保留正文、KPI、来源与图表</small></span>
+                </button>
+                <button type="button" role="menuitem" :disabled="busy || exporting || !renderHtml" @click="exportPdf">
+                  <span class="menu-item-icon" aria-hidden="true">▥</span>
+                  <span><strong>导出 PDF</strong><small>A4 高清图表，直接下载</small></span>
+                </button>
               </div>
             </div>
           </div>
@@ -49,6 +57,7 @@
           @click="selectSource(source.id)"
           @keydown="handleSourceTabKeydown($event, source.id)"
         >
+          <span class="source-tab-icon" aria-hidden="true">{{ sourceGlyphs[source.icon] || '·' }}</span>
           <span class="source-tab-dot" aria-hidden="true"></span>
           <span class="source-tab-label">{{ source.label }}</span>
           <small>{{ source.id.toUpperCase() }}</small>
@@ -65,6 +74,7 @@
         </div>
         <div class="source-overview">
           <button v-for="source in REPORT_SOURCES" :key="source.id" class="source-overview-item" type="button" :disabled="generating" @click="loadLatestFor(source.id)">
+            <span :class="['source-overview-icon', `source-icon-${source.icon || 'default'}`]" aria-hidden="true">{{ sourceGlyphs[source.icon] || '·' }}</span>
             <span class="source-overview-code">{{ source.id.toUpperCase() }}</span>
             <span class="source-overview-text"><strong>{{ source.label }}</strong><small>{{ source.description }}</small></span>
             <span class="source-overview-arrow" aria-hidden="true">→</span>
@@ -80,6 +90,19 @@
         <span v-if="generatedAt">生成于 {{ generatedAt }}</span>
         <span v-if="currentReportId">版本 #{{ currentReportId }}</span>
       </div>
+
+      <div v-if="renderHtml" class="briefing-export-toolbar" aria-label="简报导出">
+        <span class="briefing-export-label">当前版本可导出</span>
+        <button type="button" :disabled="busy || exporting" @click="exportWord">{{ exporting ? '正在导出…' : 'Word' }}</button>
+        <button type="button" :disabled="busy || exporting" @click="exportPdf">PDF</button>
+        <small v-if="exportError" class="briefing-export-error" role="status">{{ exportError }}</small>
+      </div>
+
+      <p v-if="started && (renderHtml || streamingHtml)" class="ai-reference-notice">
+        <strong>AI 参考来源</strong>
+        <span v-if="searchResultLinks.length">数据库数值是事实来源；Web Search 仅补充背景（{{ searchResultLinks.length }} 条可访问来源）。</span>
+        <span v-else>数据库数值是事实来源；本次没有可用的 Web Search 背景来源。</span>
+      </p>
 
       <div v-if="generating" class="generation-banner generation-banner-running" role="status" aria-live="polite">
         <span class="banner-spinner" aria-hidden="true"></span>
@@ -164,6 +187,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { echarts, ensureEchartsOption } from '../utils/echarts.js'
 import { REPORT_SOURCES, generateReportStream, getHistoricalReport, getHistoricalReportHtml, getHistoricalReportMarkdown, getLatestReport, getLatestReportMarkdown, getReportHistory, getReportSource, getSuccessfulSearchResults } from '../api/reports.js'
 import { renderMarkdown } from '../utils/markdown.js'
+import { exportBriefingToPdf, safeExportName } from '../utils/briefingExport.js'
+import { exportBriefingToDocx } from '../utils/briefingDocx.js'
 
 const props = defineProps({ active: { type: Boolean, default: false } })
 const emit = defineEmits(['close'])
@@ -200,6 +225,13 @@ const moreMenuButtonRef = ref(null)
 const moreMenuPanelRef = ref(null)
 const historyTriggerRef = ref(null)
 const historyCloseRef = ref(null)
+const exporting = ref(false)
+const exportError = ref('')
+
+const sourceGlyphs = Object.freeze({
+  energy: '◒', alert: '!', agriculture: '✣', weather: '◌', economy: '◇',
+  shipping: '⇄', 'supply-chain': '⌁', commodity: '◈', bulk: '▥', trade: '⇆',
+})
 
 const activeReportSource = computed(() => activeSource.value ? getReportSource(activeSource.value) : null)
 const busy = computed(() => generating.value || loading.value || renderLoading.value || historyLoading.value)
@@ -251,6 +283,60 @@ function applySavedReportMetadata(savedReport) {
   freshness.value = freshnessLabel(savedReport?.freshness)
   generatedAt.value = formatGeneratedAt(savedReport?.generated_at)
   searchResultLinks.value = getSuccessfulSearchResults(savedReport)
+}
+
+function reportExportFilename(extension) {
+  const sourceLabel = activeReportSource.value?.label || activeSource.value || 'AI数据简报'
+  const reportId = currentReportId.value ? `-${currentReportId.value}` : ''
+  return safeExportName(`${sourceLabel}${reportId}`, extension)
+}
+
+async function getExportPayload() {
+  if (lastReportPayload?.markdown && Array.isArray(lastReportPayload.charts)) return lastReportPayload
+  if (!activeSource.value) throw new Error('请先选择数据源')
+  if (currentReportId.value) return getHistoricalReportMarkdown(activeSource.value, currentReportId.value)
+  return getLatestReportMarkdown(activeSource.value)
+}
+
+async function exportWord() {
+  if (!renderRef.value || exporting.value || !activeSource.value) return
+  exporting.value = true
+  exportError.value = ''
+  try {
+    const payload = await getExportPayload()
+    const result = await exportBriefingToDocx({
+      title: activeReportSource.value?.label || 'AI 数据简报',
+      subtitle: `${reportContext.value || '简报'} · ${dataAsOf.value || '数据日期未知'}`,
+      markdown: payload.markdown,
+      charts: payload.charts,
+      chartInstances,
+      searchLinks: searchResultLinks.value,
+      filename: reportExportFilename('docx'),
+    })
+    if (result.chartErrors?.length) exportError.value = `Word 已导出，${result.chartErrors.length} 张图表未能嵌入，正文已保留。`
+  } catch (exception) {
+    exportError.value = `Word 导出失败：${exception.message || '未知错误'}`
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function exportPdf() {
+  if (!renderRef.value || exporting.value || !activeSource.value) return
+  exporting.value = true
+  exportError.value = ''
+  try {
+    const result = await exportBriefingToPdf({
+      element: renderRef.value,
+      chartInstances,
+      filename: reportExportFilename('pdf'),
+    })
+    if (result.chartErrors?.length) exportError.value = `PDF 已导出，${result.chartErrors.length} 张图表使用正文回退，正文已保留。`
+  } catch (exception) {
+    exportError.value = `PDF 导出失败：${exception.message || '未知错误'}`
+  } finally {
+    exporting.value = false
+  }
 }
 
 function scrollToTop() {
@@ -446,6 +532,7 @@ async function mountChartDefinitions(container, chartDefinitions = []) {
     title.className = 'report-chart-title'
     title.textContent = String(chartDefinition.title || `趋势图表 ${index + 1}`)
     const element = document.createElement('div')
+    element.id = String(chartDefinition.chart_id || `briefing-chart-${index}`)
     element.className = 'report-chart'
     section.append(title, element)
     const placeholder = [...report.querySelectorAll('blockquote')]
@@ -563,6 +650,8 @@ function stopSession({ clear = false } = {}) {
   lastReportPayload = null
   renderError.value = ''
   searchResultLinks.value = []
+  exporting.value = false
+  exportError.value = ''
 }
 
 function startReportFromSaved(savedReport) {
@@ -1199,6 +1288,8 @@ onUnmounted(() => {
 .source-tab:disabled { cursor: wait; opacity: .5; }
 .source-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: #466b7b; }
 .source-tab.active .source-tab-dot { background: var(--briefing-cyan); box-shadow: 0 0 7px rgba(86, 225, 242, .7); }
+.source-tab-icon { color: #78b8c4; font-size: 12px; line-height: 1; }
+.source-tab.active .source-tab-icon { color: var(--briefing-cyan); }
 .source-tab small { margin-left: 2px; color: #4c6d7b; font: 700 8px/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .7px; }
 .source-tab.active small { color: #6fcddd; }
 
@@ -1259,7 +1350,7 @@ onUnmounted(() => {
 
 .source-overview-item {
   display: grid;
-  grid-template-columns: 55px minmax(0, 1fr) auto;
+  grid-template-columns: 24px 52px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -1283,6 +1374,7 @@ onUnmounted(() => {
 }
 
 .source-overview-item:disabled { cursor: wait; opacity: .52; }
+.source-overview-icon { display: inline-grid; width: 22px; height: 22px; place-items: center; border: 1px solid rgba(86, 225, 242, .24); border-radius: 6px; color: var(--briefing-cyan); background: rgba(0, 180, 215, .08); font-size: 12px; }
 .source-overview-code { color: #5cd8e8; font: 700 9px/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .8px; }
 .source-overview-text { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .source-overview-text strong { overflow: hidden; color: #dff7fb; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -1305,6 +1397,46 @@ onUnmounted(() => {
 .briefing-meta span { min-width: max-content; padding: 0 10px; border-right: 1px solid var(--briefing-line); color: #7895a3; font-size: 9px; }
 .briefing-meta span:first-child { padding-left: 0; color: #d8f4f8; font-weight: 600; }
 .briefing-meta span:last-child { border-right: 0; }
+
+.briefing-export-toolbar {
+  display: flex;
+  width: min(100%, 860px);
+  align-items: center;
+  gap: 7px;
+  margin: -8px auto 14px;
+  color: var(--briefing-muted);
+  font-size: 9px;
+}
+.briefing-export-label { margin-right: 2px; }
+.briefing-export-toolbar button {
+  min-width: 38px;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid rgba(86, 225, 242, .2);
+  border-radius: 5px;
+  color: #b7eaf0;
+  background: rgba(0, 180, 215, .07);
+  font: inherit;
+  cursor: pointer;
+}
+.briefing-export-toolbar button:hover:not(:disabled),
+.briefing-export-toolbar button:focus-visible { border-color: rgba(86, 225, 242, .6); outline: none; color: #fff; background: rgba(0, 180, 215, .16); }
+.briefing-export-toolbar button:disabled { cursor: wait; opacity: .5; }
+.briefing-export-error { color: var(--briefing-amber); }
+
+.ai-reference-notice {
+  display: flex;
+  width: min(100%, 860px);
+  gap: 7px;
+  margin: 0 auto 14px;
+  padding: 8px 10px;
+  border-left: 2px solid rgba(255, 202, 125, .58);
+  color: #9ab4bd;
+  background: rgba(75, 43, 10, .16);
+  font-size: 9px;
+  line-height: 1.55;
+}
+.ai-reference-notice strong { flex: none; color: #ffca7d; font-weight: 650; }
 
 .generation-banner {
   display: flex;
@@ -1534,7 +1666,8 @@ onUnmounted(() => {
   .briefing-command-group { flex: 1; }
   .source-tab { padding: 0 7px; font-size: 9px; }
   .source-tab small { display: none; }
-  .source-overview-item { grid-template-columns: 48px minmax(0, 1fr) 16px; }
+  .source-overview-item { grid-template-columns: 24px 44px minmax(0, 1fr) 16px; }
+  .briefing-export-toolbar { flex-wrap: wrap; }
   .briefing-meta span { padding-inline: 7px; }
   .rendered-report { padding: 17px 13px 28px; }
   .rendered-report :deep(.report-chart) { height: 260px; }

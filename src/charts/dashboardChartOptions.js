@@ -525,12 +525,82 @@ export function createDashboardChartOptionBuilder({
     }
   }
 
+  function isAggregateUsageLabel(value) {
+    const text = String(value ?? '').trim()
+    if (!text) return true
+    const normalized = text.toLowerCase().replace(/[\s._-]+/g, '')
+    if (/(?:消费总量|消费合计|总消费|总用量|用量合计|总需求|需求合计|总量|合计|总计)$/.test(text)) return true
+    if (/^(?:全球|世界|美国|中国|world|global|us|usa|unitedstates|china|0)$/.test(normalized)) return true
+    if (/^(?:total|derived)?(?:domestic)?(?:consumption|use|usage|demand)$/.test(normalized)) return true
+    if (/^(?:total|aggregate)?(?:global|world|us|usa|unitedstates|china)(?:total|aggregate)?(?:domestic)?(?:consumption|use|usage|demand)?$/.test(normalized)) return true
+    if (/^(?:global|world|us|usa|unitedstates|china)(?:total)?(?:consumption|use|usage|demand)$/.test(normalized)) return true
+    if (/(?:consumption|use|usage|demand)(?:total|aggregate)$/.test(normalized)) return true
+    return new Set([
+      'totaldomesticuse',
+      'deriveddomesticuse',
+      'domesticuse',
+      'domesticconsumption',
+      'totaldomesticconsumption',
+      'totalconsumption',
+      'consumptiontotal',
+      'totaluse',
+      'usetotal',
+      'totalusage',
+      'usagetotal',
+      'totaldemand',
+      'demandtotal',
+      'world',
+      'global',
+      'us',
+      'usa',
+      'unitedstates',
+      'china',
+      '0',
+      'total',
+      'aggregate',
+      'overall',
+    ]).has(normalized)
+  }
+
+  function usageBreakdownAvailable(data, rows) {
+    if (data?.meta?.isDemo || data?.meta?.coverage === 'demo') return true
+    const declared = data?.usageBreakdownAvailable
+      ?? data?.meta?.usageBreakdownAvailable
+      ?? data?.meta?.sectionCoverage?.usage?.breakdownAvailable
+    if (declared !== undefined && declared !== null) return Boolean(declared)
+    return rows.some(row => row?.aggregate === false || !isAggregateUsageLabel(row?.name))
+  }
+
   function structureOptions(data, mode = 'import', density = 'standard') {
-    const selectedRows = mode === 'summary' ? data.tradeParts : mode === 'usage' ? data.usageParts : mode === 'import' ? data.importRows : data.exportRows
+    const rawSelectedRows = mode === 'summary' ? data.tradeParts : mode === 'usage' ? data.usageParts : mode === 'import' ? data.importRows : data.exportRows
+    // Older snapshots can contain a total row alongside real usage
+    // attributes.  Remove the total before calculating percentages so it can
+    // never become a misleading extra category.
+    const selectedRows = mode === 'usage'
+      ? (rawSelectedRows || []).filter(row => row?.aggregate !== true && !isAggregateUsageLabel(row?.name))
+      : rawSelectedRows
     if (!selectedRows?.length) {
       return noDataOptions({
         ...data,
-        meta: { ...(data.meta || {}), coverage: 'unavailable', missingMetrics: [mode === 'summary' ? 'trade_flow' : mode === 'usage' ? 'usage' : mode === 'import' ? 'imports' : 'exports'] },
+        meta: {
+          ...(data.meta || {}),
+          coverage: 'unavailable',
+          missingMetrics: [mode === 'summary' ? 'trade_flow' : mode === 'usage' ? 'usage_breakdown' : mode === 'import' ? 'imports' : 'exports'],
+          ...(mode === 'usage' && rawSelectedRows?.length
+            ? { noDataReason: '暂无可计算用途结构 · 当前来源仅提供消费总量，未提供用途分类明细' }
+            : {}),
+        },
+      })
+    }
+    if (mode === 'usage' && !usageBreakdownAvailable(data, rawSelectedRows)) {
+      return noDataOptions({
+        ...data,
+        meta: {
+          ...(data.meta || {}),
+          coverage: 'unavailable',
+          missingMetrics: [...new Set([...(data.meta?.missingMetrics || []), 'usage_breakdown'])],
+          noDataReason: '暂无可计算用途结构 · 当前来源仅提供消费总量，未提供用途分类明细',
+        },
       })
     }
     const rows = selectedRows
@@ -748,12 +818,8 @@ export function createDashboardChartOptionBuilder({
   }
 
   function indexOptions(data, density) {
-    if (data?.meta && (!Array.isArray(data.index) || !Array.isArray(data.energyContribution) || !Array.isArray(data.metalsContribution) || !Array.isArray(data.agricultureContribution))) {
-      return noDataOptions(data)
-    }
     const rawValues = Array.isArray(data.values) ? data.values : []
     const toFinite = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
-    const round = value => Number(Number(value).toFixed(2))
     const index = (Array.isArray(data.index) ? data.index : normalizeIndex(rawValues)).map(toFinite)
     const selectedIndex = Array.isArray(data.selectedCommodityIndex) ? data.selectedCommodityIndex.map(toFinite) : []
     const selectedIndexLabel = `${selectedCommodity.value.label || '所选商品'}定基`
@@ -762,80 +828,22 @@ export function createDashboardChartOptionBuilder({
     const previousIndex = index.slice(0, latestIndex).findLastIndex(value => value != null)
     const previousValue = previousIndex >= 0 ? index[previousIndex] : 100
     const currentValue = index[latestIndex]
-    const totalDelta = round(currentValue - previousValue)
-    const weightedFallback = weight => rawValues.map((value, i) => {
-      if (i === 0 || toFinite(value) == null || toFinite(rawValues[0]) == null || Number(rawValues[0]) === 0) return 0
-      return round(((Number(value) / Number(rawValues[0]) - 1) * 100) * weight)
-    })
-    const normalizeContribution = values => rawValues.map((_, indexAt) => toFinite(values?.[indexAt]))
-    const energy = Array.isArray(data.energyContribution) ? normalizeContribution(data.energyContribution) : weightedFallback(0.46)
-    const metals = Array.isArray(data.metalsContribution) ? normalizeContribution(data.metalsContribution) : weightedFallback(0.29)
-    const agriculture = Array.isArray(data.agricultureContribution) ? normalizeContribution(data.agricultureContribution) : rawValues.map((_, indexAt) => {
-      const indexDelta = indexAt === 0 || index[indexAt] == null || index[indexAt - 1] == null ? null : round(index[indexAt] - index[indexAt - 1])
-      const energyValue = energy[indexAt]
-      const metalsValue = metals[indexAt]
-      return indexDelta == null || energyValue == null || metalsValue == null ? null : round(indexDelta - energyValue - metalsValue)
-    })
     const base = chartBase()
-    const splitLine = { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
-    const deltaFor = values => {
-      const current = values[latestIndex]
-      const previous = previousIndex >= 0 ? values[previousIndex] : null
-      return current == null || previous == null ? null : round(current - previous)
-    }
-    const energyDelta = deltaFor(energy)
-    const metalsDelta = deltaFor(metals)
-    // Keep the displayed waterfall arithmetically closed after rounding. The
-    // backend contribution arrays are already calculated from the fixed-base
-    // index; assigning the final residual to agriculture prevents a 0.01
-    // display drift from making the component sum differ from the total. If a
-    // component is genuinely missing, preserve that fact in the label while
-    // using zero only as a finite layout placeholder for the bar stack.
-    const directAgricultureDelta = deltaFor(agriculture)
-    const agricultureDelta = directAgricultureDelta != null && energyDelta != null && metalsDelta != null
-      ? round(totalDelta - energyDelta - metalsDelta)
-      : directAgricultureDelta
-    const deltas = [energyDelta, metalsDelta, agricultureDelta]
-    const layoutDeltas = deltas.map(delta => delta == null ? 0 : delta)
-    const categories = ['上期', '能源', '金属', '农产品', '本期']
-    const helper = [0]
-    const waterfall = [previousValue]
-    let running = previousValue
-    layoutDeltas.forEach(delta => {
-      if (delta >= 0) {
-        helper.push(running)
-        waterfall.push(delta)
-        running += delta
-      } else {
-        running += delta
-        helper.push(running)
-        waterfall.push(Math.abs(delta))
-      }
-    })
-    helper.push(0)
-    waterfall.push(currentValue)
-    const waterfallLabels = [previousValue, ...deltas, currentValue]
+    const selectedLatestIndex = selectedIndex.findLastIndex(value => value != null)
+    const change = currentValue - previousValue
+    const indexLabel = `自建复合价格指数，当前指数 ${currentValue.toFixed(2)}，上一期 ${previousValue.toFixed(2)}，本期变动 ${change >= 0 ? '+' : ''}${change.toFixed(2)}${selectedLatestIndex >= 0 ? `，${selectedIndexLabel}当前 ${selectedIndex[selectedLatestIndex].toFixed(2)}` : ''}。`
     return {
       ...base,
-      aria: { enabled: true, label: { description: `自建复合价格指数，当前指数 ${currentValue.toFixed(2)}，上一期 ${previousValue.toFixed(2)}${selectedIndex.some(value => value != null) ? `，${selectedIndexLabel}当前 ${[...selectedIndex].reverse().find(value => value != null).toFixed(2)}` : ''}，本期贡献依次为能源 ${energyDelta == null ? '未提供' : energyDelta.toFixed(2)}、金属 ${metalsDelta == null ? '未提供' : metalsDelta.toFixed(2)}、农产品 ${agricultureDelta == null ? '未提供' : agricultureDelta.toFixed(2)}。` } },
-      tooltip: {
-        ...directTooltip(data, { trigger: 'item', maximumFractionDigits: 2 }),
-      formatter: params => {
-        const indexAt = Number(params.dataIndex) || 0
-        const raw = waterfallLabels[indexAt]
-          return `${categories[indexAt]}<br/>${indexAt === 0 || indexAt === categories.length - 1 ? '指数' : '本期贡献'}：${raw == null ? '未提供' : `${indexAt > 0 && indexAt < categories.length - 1 && raw >= 0 ? '+' : ''}${Number(raw).toFixed(2)}`}`
-        },
-      },
-      graphic: [{ type: 'text', left: 8, top: 2, silent: true, style: { text: `最新 ${currentValue.toFixed(1)} · 本期变动 ${(currentValue - previousValue) >= 0 ? '+' : ''}${(currentValue - previousValue).toFixed(1)}`, fill: chartText.muted, font: `${density === 'compact' ? 8 : 9}px sans-serif` } }],
-      legend: legendFor(['复合指数', ...(selectedIndex.some(value => value != null) ? [selectedIndexLabel] : []), '本期贡献'], density, { top: 1, bottom: undefined, right: 8 }),
-      grid: [{ top: density === 'compact' ? 32 : 36, right: 20, height: density === 'compact' ? '28%' : '32%', left: density === 'compact' ? 28 : 34, containLabel: true }, { right: 20, bottom: 8, height: density === 'compact' ? '53%' : '49%', left: 20, containLabel: true }],
-      xAxis: [{ type: 'category', gridIndex: 0, data: data.dates, boundaryGap: false, axisLabel: { show: false } }, { type: 'category', gridIndex: 1, data: categories, axisLabel: { color: '#a9bfce', fontSize: densityTokens(density).fontSize, interval: 0 } }],
-      yAxis: [{ type: 'value', gridIndex: 0, scale: true, splitNumber: 3, name: '基期=100', nameTextStyle: { color: '#8fa9ba', fontSize: 9 }, axisLabel: { color: '#9fb8ca', fontSize: 9, hideOverlap: true, showMinLabel: true, showMaxLabel: true }, splitLine }, { type: 'value', gridIndex: 1, scale: true, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false }, splitLine: { show: false } }],
+      aria: { enabled: true, label: { description: indexLabel } },
+      tooltip: directTooltip(data, { trigger: 'axis', unit: '指数', maximumFractionDigits: 2 }),
+      graphic: [{ type: 'text', left: 8, top: 2, silent: true, style: { text: `最新 ${currentValue.toFixed(1)} · 本期变动 ${change >= 0 ? '+' : ''}${change.toFixed(1)}`, fill: chartText.muted, font: `${density === 'compact' ? 8 : 9}px sans-serif` } }],
+      legend: legendFor(['复合指数', ...(selectedLatestIndex >= 0 ? [selectedIndexLabel] : [])], density, { top: 1, bottom: undefined, right: 8 }),
+      grid: { top: density === 'compact' ? 32 : 36, right: 20, bottom: density === 'compact' ? 28 : 34, left: density === 'compact' ? 28 : 34, containLabel: true },
+      xAxis: axisFor(base, data, density),
+      yAxis: { ...base.yAxis, scale: true, splitNumber: 3, name: '基期=100', nameTextStyle: { color: '#8fa9ba', fontSize: 9 } },
       series: [
-        { ...directLine('复合指数', index, chartColors.primary, { unit: '指数', areaColor: 'rgba(0,229,255,.08)' }), xAxisIndex: 0, yAxisIndex: 0 },
-        ...(selectedIndex.some(value => value != null) ? [{ ...directLine(selectedIndexLabel, selectedIndex, chartColors.secondary, { unit: '指数', width: 1.5, showSymbols: false, markLatest: true }), xAxisIndex: 0, yAxisIndex: 0, lineStyle: { color: chartColors.secondary, width: 1.5, type: 'dashed' } }] : []),
-        { name: '瀑布基线', type: 'bar', stack: 'waterfall', xAxisIndex: 1, yAxisIndex: 1, data: helper, barMaxWidth: densityTokens(density).barWidth, itemStyle: { color: 'transparent' }, tooltip: { show: false }, silent: true },
-        { name: '本期贡献', type: 'bar', stack: 'waterfall', xAxisIndex: 1, yAxisIndex: 1, data: waterfall.map((value, itemIndex) => ({ value, itemStyle: { color: itemIndex === 0 || itemIndex === waterfall.length - 1 ? chartColors.primary : deltas[itemIndex - 1] == null ? 'rgba(169,195,211,.32)' : deltas[itemIndex - 1] >= 0 ? chartColors.positive : chartColors.cool } })), barMaxWidth: densityTokens(density).barWidth, label: { show: true, position: 'top', distance: 2, color: chartColors.text, fontSize: density === 'compact' ? 8 : 9, formatter: params => { const raw = waterfallLabels[params.dataIndex]; return raw == null ? '—' : `${params.dataIndex > 0 && params.dataIndex < waterfallLabels.length - 1 && raw >= 0 ? '+' : ''}${Number(raw).toFixed(1)}` } } },
+        { ...directLine('复合指数', index, chartColors.primary, { unit: '指数', areaColor: 'rgba(0,229,255,.08)' }) },
+        ...(selectedLatestIndex >= 0 ? [{ ...directLine(selectedIndexLabel, selectedIndex, chartColors.secondary, { unit: '指数', width: 1.5, showSymbols: false, markLatest: true }), lineStyle: { color: chartColors.secondary, width: 1.5, type: 'dashed' } }] : []),
       ],
     }
   }
@@ -899,22 +907,60 @@ export function createDashboardChartOptionBuilder({
     })
     links.forEach(link => { if (link.source === selectedNode) connected.add(link.target); if (link.target === selectedNode) connected.add(link.source) })
     const depthColors = ['#39bff1', '#ffab40', '#69f0ae']
+    const sideRatio = Math.max(safeImportTotal, safeExportTotal) / Math.max(Math.min(safeImportTotal, safeExportTotal), Number.EPSILON)
+    // Independent Top-N imports/exports can differ by several orders of
+    // magnitude.  Drawing those absolute values in one Sankey scale makes
+    // the smaller side unreadable.  For live/backend payloads with a clear
+    // imbalance, normalize each direction to its own 100-point visual scale.
+    // Raw values remain attached to links and are used by the tooltip below.
+    const balanceSankeySides = backendPayload
+      && importTotal > 0
+      && exportTotal > 0
+      && sideRatio >= 1.5
+    const visualSideTotal = 100
+    const directionScale = {
+      imports: balanceSankeySides ? visualSideTotal / safeImportTotal : 1,
+      exports: balanceSankeySides ? visualSideTotal / safeExportTotal : 1,
+    }
+    const linkDirection = link => {
+      if (effectiveDepth(link.source) === 0) return 'imports'
+      if (effectiveDepth(link.target) === 2) return 'exports'
+      return null
+    }
+    const renderLinks = links.map(link => {
+      const rawValue = Number(link.value) || 0
+      const direction = linkDirection(link)
+      const scale = direction ? directionScale[direction] : 1
+      return balanceSankeySides
+        ? { ...link, value: rawValue * scale, rawValue, visualDirection: direction }
+        : link
+    })
+    const renderNodeFlows = new Map(nodes.map(node => [node.name, { incoming: 0, outgoing: 0 }]))
+    renderLinks.forEach(link => {
+      const value = Number(link.value) || 0
+      if (renderNodeFlows.has(link.source)) renderNodeFlows.get(link.source).outgoing += value
+      if (renderNodeFlows.has(link.target)) renderNodeFlows.get(link.target).incoming += value
+    })
+    const rawLinkValue = link => Number.isFinite(Number(link?.rawValue)) ? Number(link.rawValue) : Number(link?.value) || 0
     const formatShare = link => {
       const total = effectiveDepth(link.source) === 0 ? safeImportTotal : safeExportTotal
-      return `${(Number(link.value) / total * 100).toFixed(1)}%`
+      return `${(rawLinkValue(link) / total * 100).toFixed(1)}%`
     }
     const labelWidth = density === 'compact' ? 52 : density === 'expanded' ? 92 : 72
     const chartInset = density === 'compact' ? 62 : density === 'expanded' ? 106 : 86
+    const sankeyModeLabel = backendPayload && data.topN
+      ? `Top${data.topN} + 其他 · 双向独立截取${balanceSankeySides ? ' · 双侧独立比例化' : ''}`
+      : ''
     return {
       graphic: [
-        { id: 'sankey-mode', type: 'text', left: 8, top: 2, silent: true, style: { text: backendPayload && data.topN ? `Top${data.topN} + 其他 · 双向独立截取` : '', fill: '#7893a8', font: `${density === 'compact' ? 8 : 9}px sans-serif` } },
+        { id: 'sankey-mode', type: 'text', left: 8, top: 2, silent: true, style: { text: sankeyModeLabel, fill: '#7893a8', font: `${density === 'compact' ? 8 : 9}px sans-serif` } },
         { id: 'sankey-summary', type: 'text', right: 8, top: 2, silent: true, style: { text: `${nodes.length} 个节点 · ${links.length} 条流向`, fill: '#a9c3d3', font: `${density === 'compact' ? 8 : 9}px sans-serif`, textAlign: 'right' } },
       ],
       tooltip: {
         ...chartBase().tooltip,
         trigger: 'item',
         formatter: params => params.dataType === 'edge'
-          ? `${nodeLabels.get(params.data.source) || params.data.source} → ${nodeLabels.get(params.data.target) || params.data.target}<br/>规模：${formatChartValue(params.data.value, data.unit || '')}<br/>${effectiveDepth(params.data.source) === 0 ? '进口来源占比' : '出口去向占比'}：${formatShare(params.data)}`
+          ? `${nodeLabels.get(params.data.source) || params.data.source} → ${nodeLabels.get(params.data.target) || params.data.target}<br/>规模：${formatChartValue(rawLinkValue(params.data), data.unit || '')}<br/>${effectiveDepth(params.data.source) === 0 ? '进口来源占比' : '出口去向占比'}：${formatShare(params.data)}`
           : (() => {
               const depth = effectiveDepth(params.name)
               const flow = nodeFlows.get(params.name) || { incoming: 0, outgoing: 0 }
@@ -932,11 +978,13 @@ export function createDashboardChartOptionBuilder({
         lineStyle: { color: 'gradient', curveness: 0.46, opacity: 0.36 },
         data: nodes.map(node => ({
           ...node,
-          value: Number.isFinite(Number(node.value)) ? Number(node.value) : Math.max(nodeFlows.get(node.name)?.incoming || 0, nodeFlows.get(node.name)?.outgoing || 0),
+          value: balanceSankeySides
+            ? Math.max(renderNodeFlows.get(node.name)?.incoming || 0, renderNodeFlows.get(node.name)?.outgoing || 0)
+            : Number.isFinite(Number(node.value)) ? Number(node.value) : Math.max(nodeFlows.get(node.name)?.incoming || 0, nodeFlows.get(node.name)?.outgoing || 0),
           label: { ...(node.depth === 0 ? { position: 'left', align: 'right', distance: 7 } : { position: 'right', align: 'left', distance: 7 }), formatter: () => node.displayName || node.name },
           itemStyle: { color: node.name === selectedNode ? '#ffffff' : node.isOther ? '#718da1' : depthColors[node.depth] || chartColors.muted, opacity: !selectedNode || connected.has(node.name) ? 0.92 : 0.38, borderColor: node.name === selectedNode ? chartColors.primary : 'rgba(255,255,255,.24)', borderWidth: node.name === selectedNode ? 2 : 1, shadowBlur: 5, shadowColor: 'rgba(0,229,255,.16)' },
         })),
-        links: links.map(link => {
+        links: renderLinks.map(link => {
           const isExportLink = effectiveDepth(link.target) === 2
           const isOtherLink = String(link.source).endsWith('·其他') || String(link.target).endsWith('·其他')
           const isConnected = !selectedNode || link.source === selectedNode || link.target === selectedNode
@@ -1055,12 +1103,27 @@ export function createDashboardChartOptionBuilder({
     const relationText = correlationSampleCount < 18 || relation.r == null || relation.lag == null
       ? `样本 ${correlationSampleCount} · 样本不足（至少 18 个共同月度观测）`
       : `样本 ${correlationSampleCount} · r = ${relation.r.toFixed(2)} · lag ${relation.lag >= 0 ? '+' : ''}${relation.lag} 期 · 相关非因果`
+    const legendNames = ['能源指数', '食品指数', ...(hasSelectedIndex ? [selectedIndexLabel] : []), '滚动相关']
     return {
       animationDuration: chartVisual.animation.enter,
       title: { text: relationText, right: 8, top: 2, width: '52%', textAlign: 'right', textStyle: { color: dates.length >= 3 && Math.abs(relation.r) >= 0.55 ? chartColors.secondary : '#7893a8', fontSize: density === 'compact' ? 8 : 9, fontWeight: 500, overflow: 'truncate' } },
       tooltip: directTooltip(data, { maximumFractionDigits: 2, unit: '指数', units: { 滚动相关: '' } }),
-      legend: legendFor(['能源指数', '食品指数', ...(hasSelectedIndex ? [selectedIndexLabel] : []), '滚动相关'], density, { top: 2, bottom: undefined, left: 8, width: '52%', formatter: name => name.replace('指数', '') }),
-      grid: [{ left: 18, right: 18, top: 38, height: '42%', containLabel: true }, { left: 8, right: 8, bottom: 8, height: '25%', containLabel: true }],
+      // Four labels do not fit on one row in the compact dashboard card. Keep
+      // them readable and reserve a dedicated band before the two plot grids.
+      legend: legendFor(legendNames, density, {
+        top: 2,
+        bottom: undefined,
+        left: 8,
+        orient: 'vertical',
+        itemGap: density === 'compact' ? 3 : 6,
+        width: density === 'compact' ? '42%' : '44%',
+        textStyle: { color: chartText.legend, fontSize: densityTokens(density).legendFontSize, lineHeight: density === 'compact' ? 11 : 14 },
+        formatter: name => {
+          const shortName = name.replace('指数', '')
+          return shortName.length > 6 ? `${shortName.slice(0, 6)}…` : shortName
+        },
+      }),
+      grid: [{ left: 18, right: 18, top: density === 'compact' ? 76 : 92, height: density === 'compact' ? '29%' : '30%', containLabel: true }, { left: 8, right: 8, bottom: 8, height: '25%', containLabel: true }],
       xAxis: [{ type: 'category', gridIndex: 0, data: dates, boundaryGap: false, axisLabel: { show: false } }, { type: 'category', gridIndex: 1, data: dates, boundaryGap: false, axisLabel: { color: '#819bae', fontSize: 8, hideOverlap: true, interval: Math.max(0, Math.ceil(dates.length / densityTokens(density).maxAxisLabels) - 1) } }],
       yAxis: [{ type: 'value', gridIndex: 0, scale: true, name: '基期=100', nameTextStyle: { color: chartText.axisName, fontSize: 9 }, axisLabel: { color: '#819bae', fontSize: 9 }, splitLine: hideRiskSplitLines() }, { type: 'value', gridIndex: 1, min: -1, max: 1, alignTicks: false, interval: 1, axisLabel: { color: '#819bae', fontSize: 9 }, splitLine: hideRiskSplitLines() }],
       series: [
@@ -1156,11 +1219,14 @@ export function createDashboardChartOptionBuilder({
     const alternative = data?.meta?.recommendedAlternative
       ? ` · 可替代：${data.meta.recommendedAlternative}`
       : ''
+    const noDataReason = data?.meta?.noDataReason
     return {
       ...base,
       title: {
         text: qualityStatus === 'invalid'
           ? `数据质量阻断${qualityMessage ? ` · ${qualityMessage}` : ''}`
+          : noDataReason
+          ? `${noDataReason}${alternative}`
           : scopeWarning
           ? `暂无可比数据 · ${scopeWarning}`
           : coverage === 'loading'
@@ -1198,6 +1264,27 @@ export function createDashboardChartOptionBuilder({
     })
   }
 
+  function c14DeviationUnavailable(data) {
+    const method = data?.meta?.method || {}
+    const minSamples = Number(method.minSamples)
+    const sampleCount = Number(data?.meta?.sampleCount)
+    const visibleCount = Number.isFinite(sampleCount)
+      ? sampleCount
+      : Array.isArray(data?.dates) ? data.dates.length : 0
+    const sampleHint = Number.isFinite(minSamples) && minSamples > 0 && visibleCount > 0 && visibleCount < minSamples
+      ? `当前仅有 ${visibleCount} 个同频时点，无法满足至少 ${minSamples} 个历史样本基线`
+      : '当前缺少足够的同频历史样本建立基线'
+    return noDataOptions({
+      ...data,
+      meta: {
+        ...(data?.meta || {}),
+        coverage: 'unavailable',
+        missingMetrics: [],
+        noDataReason: `暂无可计算偏离度 · ${sampleHint}`,
+      },
+    })
+  }
+
   function hasNumericArray(value) {
     return Array.isArray(value)
       && value.length > 0
@@ -1220,6 +1307,15 @@ export function createDashboardChartOptionBuilder({
       const values = data.calendar.map((item, index) => [months[index], 0, item[1] == null ? null : Number(item[1])])
       const valid = values.map(item => item[2]).filter(value => Number.isFinite(value))
       const maximum = Math.max(3, Math.ceil(Math.max(...valid.map(value => Math.abs(value)), 0)))
+      // A multi-year overview can contain 60–80 monthly cells. Rendering a
+      // value label in every cell makes the heatmap unreadable (the labels
+      // overlap even though the x-axis itself is sampled). Keep a small,
+      // evenly spaced set of labels for dense calendars; the tooltip and
+      // accessible description still expose every underlying value.
+      const valueLabelLimit = density === 'compact' ? 0 : densityTokens(density).maxAxisLabels * 2
+      const valueLabelInterval = valueLabelLimit > 0
+        ? Math.max(1, Math.ceil(values.length / valueLabelLimit))
+        : Number.POSITIVE_INFINITY
       return {
         animationDuration: chartVisual.animation.enter,
         title: { text: `${rowLabel} · ${valid.length}/${values.length} 个真实月份 · 环比 Z-score`, left: 8, top: 2, width: '54%', textStyle: { color: '#a9c3d3', fontSize: density === 'compact' ? 8 : 9, fontWeight: 500, overflow: 'truncate' }, ellipsis: '…' },
@@ -1228,7 +1324,11 @@ export function createDashboardChartOptionBuilder({
         grid: { left: 42, right: 14, top: '34%', bottom: '28%', containLabel: true },
         xAxis: { type: 'category', data: months, axisLabel: { color: '#a9bfce', fontSize: 8, interval: Math.max(0, Math.ceil(months.length / densityTokens(density).maxAxisLabels) - 1) }, axisLine: { lineStyle: { color: chartColors.axis } }, axisTick: { show: false } },
         yAxis: { type: 'category', data: [rowLabel], axisLabel: { color: '#c4dbe9', fontSize: 8 }, axisLine: { show: false }, axisTick: { show: false } },
-        series: [{ name: '环比 Z-score', type: 'heatmap', data: values, label: { show: density !== 'compact', color: '#effbff', fontSize: 8, formatter: params => params.value[2] == null ? '—' : Number(params.value[2]).toFixed(1) }, itemStyle: { borderColor: 'rgba(4,18,40,.9)', borderWidth: 2 }, emphasis: { itemStyle: { borderColor: '#e9fcff', borderWidth: 1 } } }],
+        series: [{ name: '环比 Z-score', type: 'heatmap', data: values, label: { show: density !== 'compact', color: '#effbff', fontSize: 8, formatter: params => {
+          const index = Number(params?.dataIndex)
+          if (density === 'compact' || (Number.isFinite(index) && index % valueLabelInterval !== 0 && index !== values.length - 1)) return ''
+          return params.value[2] == null ? '—' : Number(params.value[2]).toFixed(1)
+        } }, itemStyle: { borderColor: 'rgba(4,18,40,.9)', borderWidth: 2 }, emphasis: { itemStyle: { borderColor: '#e9fcff', borderWidth: 1 } } }],
       }
     }
     return noDataOptions(data)
@@ -1238,29 +1338,59 @@ export function createDashboardChartOptionBuilder({
     const isFiniteValue = value => value != null && Number.isFinite(Number(value))
     const supplyGap = Array.isArray(data.supplyGap) ? data.supplyGap : []
     const supplyGapRate = Array.isArray(data.supplyGapRate) ? data.supplyGapRate : []
+    const supplyGapScoreMethod = Array.isArray(data.supplyGapScoreMethod) ? data.supplyGapScoreMethod : []
     const inventory = Array.isArray(data.inventoryPressure) ? data.inventoryPressure : []
     const inventoryZ = Array.isArray(data.inventoryZ) ? data.inventoryZ : []
     const composite = Array.isArray(data.composite) ? data.composite : []
-    const latestIndex = composite.findLastIndex((value, index) => (
+    const gapRateBasis = data.supplyGapRateBasis || data.meta?.method?.gapRateBasis
+    const inventoryBasis = data.inventoryBasis || data.meta?.method?.inventoryBasis
+    const gapRateLabel = gapRateBasis === 'ending_inventory_depletion_over_demand'
+      ? '期末库存变动率（相对需求）'
+      : gapRateBasis === 'supply_plus_net_trade_minus_demand'
+        ? '净供给缺口率（生产+进口−出口）'
+        : '供需缺口率'
+    const inventoryZLabel = inventoryBasis === 'stock_to_use_ratio'
+      ? '库存/消费比历史 Z-score'
+      : '库存历史 Z-score'
+    // A missing inventory baseline makes the weighted composite undefined,
+    // but it must not hide a real supply/demand pressure component. Pick the
+    // latest point available from either series and render a supply-only
+    // gauge when the composite is not computable.
+    const latestCompositeIndex = composite.findLastIndex((value, index) => (
       isFiniteValue(value)
       && isFiniteValue(supplyGap[index])
     ))
+    const latestSupplyIndex = supplyGap.findLastIndex(isFiniteValue)
+    const latestIndex = Math.max(latestCompositeIndex, latestSupplyIndex)
     if (latestIndex < 0) {
+      const frequencyMismatch = data?.meta?.coverage === 'frequencyMismatch'
       return noDataOptions({
         ...data,
-        meta: { ...(data.meta || {}), coverage: 'unavailable', missingMetrics: ['inventory_history'] },
+        meta: {
+          ...(data.meta || {}),
+          coverage: 'unavailable',
+          missingMetrics: frequencyMismatch ? [] : ['inventory_history'],
+          noDataReason: frequencyMismatch
+            ? '暂无可计算压力 · 当前仅有低频真实数据或缺少此前同频基准'
+            : data?.meta?.noDataReason,
+        },
       })
     }
     const base = chartBase()
     const auxiliary = data.auxiliary || data.meta?.auxiliary || {}
     const auxiliaryText = ['GSCPI', 'SCFI', 'CCFI'].map(name => auxiliary[name] == null ? `${name}：辅助背景` : `${name}：${formatChartValue(auxiliary[name], '', 1)}`).join(' · ')
+    const hasComposite = isFiniteValue(composite[latestIndex]) && isFiniteValue(supplyGap[latestIndex])
     const latestInventory = isFiniteValue(inventory[latestIndex]) ? Number(inventory[latestIndex]) : null
-    const latestValues = [Number(composite[latestIndex]), Number(supplyGap[latestIndex]), latestInventory]
-    const previousIndex = composite.slice(0, latestIndex).findLastIndex(isFiniteValue)
-    const previousComposite = previousIndex >= 0 ? Number(composite[previousIndex]) : latestValues[0]
+    const latestSupply = Number(supplyGap[latestIndex])
+    const latestComposite = hasComposite ? Number(composite[latestIndex]) : null
+    const trendValues = hasComposite ? composite : supplyGap
+    const latestDisplayValue = hasComposite ? latestComposite : latestSupply
+    const previousIndex = trendValues.slice(0, latestIndex).findLastIndex(isFiniteValue)
+    const previousComposite = previousIndex >= 0 ? Number(trendValues[previousIndex]) : latestDisplayValue
     const latestGapRate = isFiniteValue(supplyGapRate[latestIndex]) ? Number(supplyGapRate[latestIndex]) : null
     const latestInventoryZ = isFiniteValue(inventoryZ[latestIndex]) ? Number(inventoryZ[latestIndex]) : null
-    const direction = latestValues[0] > previousComposite ? '↑' : latestValues[0] < previousComposite ? '↓' : '→'
+    const latestGapMethod = supplyGapScoreMethod[latestIndex] || data.meta?.method?.supplyFallback || null
+    const direction = latestDisplayValue > previousComposite ? '↑' : latestDisplayValue < previousComposite ? '↓' : '→'
     const riskColor = value => value >= 70 ? chartColors.danger : value >= 40 ? chartColors.secondary : chartColors.positive
     const pressureValueLabel = value => {
       const numeric = Number(value)
@@ -1268,11 +1398,32 @@ export function createDashboardChartOptionBuilder({
       if (numeric === 0 || numeric === 100) return String(numeric)
       return numeric.toFixed(1).replace(/\.0$/, '')
     }
-    const extremeLabel = latestValues[0] === 0 ? ' · 下限' : latestValues[0] === 100 ? ' · 上限' : ''
-    const inventoryLabel = latestInventory == null ? ' · 库存历史不足' : ''
-    const centers = latestInventory == null
-      ? [['30%', '36%'], ['70%', '36%']]
-      : [['18%', '35%'], ['50%', '35%'], ['82%', '35%']]
+    const shortageCap = Number(data.meta?.method?.shortageCap)
+    const shortageCapPercent = Number.isFinite(shortageCap) ? shortageCap * 100 : null
+    const cappedByShortage = latestDisplayValue === 100
+      && latestGapRate != null
+      && shortageCapPercent != null
+      && latestGapRate >= shortageCapPercent
+    const extremeLabel = latestDisplayValue === 0
+      ? ' · 下限'
+      : latestDisplayValue === 100
+        ? cappedByShortage ? ` · 上限（缺口≥${shortageCapPercent.toFixed(0)}%）` : ' · 上限'
+        : ''
+    const inventoryLabel = latestInventory == null ? ' · 库存历史不足（无此前同频基准）' : ''
+    const estimateLabel = latestGapMethod === 'relative_gap'
+      ? ' · 供需缺口估算'
+      : latestGapMethod === 'relative_gap_initial'
+        ? ' · 首期估算'
+        : ''
+    const effectiveFrequency = data.meta?.effectiveFrequency
+    const fallbackLabel = data.meta?.coverage === 'frequencyFallback' && effectiveFrequency
+      ? ` · ${effectiveFrequency === 'annual' ? '年度' : effectiveFrequency === 'quarterly' ? '季度' : '低频'}发布`
+      : ''
+    const centers = !hasComposite
+      ? [['50%', '36%']]
+      : latestInventory == null
+        ? [['30%', '36%'], ['70%', '36%']]
+        : [['18%', '35%'], ['50%', '35%'], ['82%', '35%']]
     const gauge = (name, value, index) => ({
       name,
       type: 'gauge',
@@ -1290,32 +1441,36 @@ export function createDashboardChartOptionBuilder({
     })
     return {
       ...base,
-      title: { text: `压力构成 · 综合${pressureValueLabel(latestValues[0])} ${direction}${extremeLabel}${inventoryLabel}`, left: 8, top: 2, width: '70%', textStyle: { color: riskColor(latestValues[0]), fontSize: density === 'compact' ? 9 : 10, fontWeight: 600, overflow: 'truncate' }, ellipsis: '…' },
+      title: { text: `${hasComposite ? '压力构成 · 综合' : '供需压力 · '}${pressureValueLabel(latestDisplayValue)} ${direction}${extremeLabel}${inventoryLabel}${estimateLabel}${fallbackLabel}`, left: 8, top: 2, width: '70%', textStyle: { color: riskColor(latestDisplayValue), fontSize: density === 'compact' ? 9 : 10, fontWeight: 600, overflow: 'truncate' }, ellipsis: '…' },
       tooltip: {
         ...directTooltip(data, { trigger: 'item', unit: '/ 100', maximumFractionDigits: 1 }),
         formatter: params => {
           const detail = params.name === '供需压力' && latestGapRate != null
-            ? `<br/>真实供需缺口率：${latestGapRate >= 0 ? '+' : ''}${latestGapRate.toFixed(1)}%`
+            ? `<br/>${gapRateLabel}：${latestGapRate >= 0 ? '+' : ''}${latestGapRate.toFixed(1)}%`
             : params.name === '库存压力' && latestInventoryZ != null
-              ? `<br/>库存历史 Z-score：${latestInventoryZ.toFixed(2)}`
+              ? `<br/>${inventoryZLabel}：${latestInventoryZ.toFixed(2)}`
               : ''
           return `${params.name}<br/>压力：${formatChartValue(params.value, '/ 100', 1)}${detail}<br/><span style="color:#7893a8">数值越高压力越大<br/>${auxiliaryText}</span>`
         },
       },
       graphic: [
         { type: 'text', right: 8, top: 3, silent: true, style: { text: `截至 ${data.meta?.latestAvailableDate || data.dates?.[latestIndex] || '—'}`, fill: chartText.muted, font: `${density === 'compact' ? 8 : 9}px sans-serif`, textAlign: 'right' } },
-        { type: 'text', left: 'center', bottom: density === 'compact' ? '28%' : '30%', silent: true, style: { text: '0–39 正常   40–69 关注   70–100 高压', fill: chartText.muted, font: `${density === 'compact' ? 8 : 9}px sans-serif`, textAlign: 'center' } },
-        { type: 'text', left: 8, bottom: 3, silent: true, style: { text: `综合压力趋势 · ${pressureValueLabel(latestValues[0])}${extremeLabel}`, fill: riskColor(latestValues[0]), font: `${density === 'compact' ? 8 : 9}px sans-serif` } },
+        { type: 'text', left: 'center', top: density === 'compact' ? '58%' : '60%', silent: true, z: 5, style: { text: '0–39 正常   40–69 关注   70–100 高压', fill: chartText.muted, font: `${density === 'compact' ? 8 : 9}px sans-serif`, textAlign: 'center' } },
+        { type: 'text', left: 8, bottom: density === 'compact' ? 8 : 10, silent: true, z: 5, style: { text: `${hasComposite ? '综合压力趋势' : '供需压力趋势'} · ${pressureValueLabel(latestDisplayValue)}${extremeLabel}`, fill: riskColor(latestDisplayValue), font: `${density === 'compact' ? 8 : 9}px sans-serif` } },
       ],
       grid: { left: 8, right: 8, bottom: density === 'compact' ? 18 : 20, height: density === 'compact' ? '25%' : '28%', containLabel: false },
       xAxis: { type: 'category', data: data.dates, show: false, boundaryGap: false },
       yAxis: { type: 'value', min: 0, max: 100, alignTicks: false, show: false },
       series: [
-        gauge('综合压力', latestValues[0], 0),
-        gauge('供需压力', latestValues[1], 1),
-        ...(latestInventory == null ? [] : [gauge('库存压力', latestInventory, 2)]),
+        ...(hasComposite
+          ? [
+            gauge('综合压力', latestComposite, 0),
+            gauge('供需压力', latestSupply, 1),
+            ...(latestInventory == null ? [] : [gauge('库存压力', latestInventory, 2)]),
+          ]
+          : [gauge('供需压力', latestSupply, 0)]),
         {
-          ...directLine('综合压力趋势', composite, riskColor(latestValues[0]), {
+          ...directLine(hasComposite ? '综合压力趋势' : '供需压力趋势', trendValues, riskColor(latestDisplayValue), {
             unit: '/ 100',
             width: 1.8,
             areaColor: 'rgba(255,171,64,.08)',
@@ -1338,9 +1493,40 @@ export function createDashboardChartOptionBuilder({
       })
     }
     if (data?.meta && data.meta.qualityStatus === 'invalid') return noDataOptions(data)
-    if (data?.meta && ['loading', 'unavailable', 'frequencyMismatch', 'notApplicable'].includes(data.meta.coverage)) return noDataOptions(data)
+    if (data?.meta && ['loading', 'unavailable', 'notApplicable'].includes(data.meta.coverage)) {
+      const deviationMissing = Array.isArray(data.meta.missingMetrics) && data.meta.missingMetrics.includes('deviation')
+      if (chartId === 'C14' && !deviationDetail && deviationMissing && hasNumericArray(data.values)) {
+        return c14DeviationUnavailable(data)
+      }
+      return noDataOptions(data)
+    }
+    // C18 has a more specific empty-state explanation: a frequency mismatch
+    // can mean that real low-frequency supply data exists, but a pressure
+    // score cannot be computed without a prior same-frequency inventory
+    // baseline. Let its builder express that distinction instead of showing
+    // the raw metric list as if the source data were absent.
+    if (data?.meta && data.meta.coverage === 'frequencyMismatch') {
+      if (chartId === 'C18') return pressureOptions(data, visualDensity)
+      if (chartId === 'C14' && !deviationDetail && hasNumericArray(data.values)) {
+        return c14DeviationUnavailable(data)
+      }
+      // C11 can still contain a truthful partial risk vector when one of its
+      // supporting metrics is only available at another cadence. Its own
+      // renderer already reduces the vector to real dimensions and switches
+      // to metric cards below three values, so do not discard those values as
+      // if the whole chart were unavailable.
+      if (!(chartId === 'C11' && hasNumericArray(data.riskValues))) return noDataOptions(data)
+    }
     const dateRequired = !['C07', 'C09', 'C11', 'C13', 'C17'].includes(chartId)
-    if (data?.meta && dateRequired && (!Array.isArray(data.dates) || !data.dates.length)) return noDataOptions(data)
+    // C14's compact cross-category view is a valid category-only payload
+    // when the selected product has no same-frequency history. It renders
+    // ``categoryRows`` and deliberately has no time-series ``dates``; do not
+    // turn that partial ranking into a misleading empty-state panel.
+    const hasC14CategoryDeviation = chartId === 'C14'
+      && !deviationDetail
+      && Array.isArray(data?.categoryRows)
+      && data.categoryRows.some(row => Number.isFinite(Number(row?.z)))
+    if (data?.meta && dateRequired && (!Array.isArray(data.dates) || !data.dates.length) && !hasC14CategoryDeviation) return noDataOptions(data)
     // All live chart responses carry ``meta``.  Validate the fields each
     // visual actually needs before entering an option builder: otherwise a
     // partially populated response could accidentally activate one of the
@@ -1394,7 +1580,14 @@ export function createDashboardChartOptionBuilder({
         ],
       }[chartId]
       const missing = (missingByChart || []).filter(Boolean)
-      if (missing.length) return backendNoData(data, missing)
+      if (missing.length) {
+        const deviationUnavailable = chartId === 'C14'
+          && !deviationDetail
+          && missing.includes('deviation')
+          && hasNumericArray(data.values)
+        if (deviationUnavailable) return c14DeviationUnavailable(data)
+        return backendNoData(data, missing)
+      }
     }
     if (data?.meta && chartId === 'C07' && !data.summaryRows?.length && !data.importRows?.length && !data.exportRows?.length) return noDataOptions(data)
     if (data?.meta && chartId === 'C09' && !data.tradeParts?.length && !data.importRows?.length && !data.exportRows?.length && !data.usageParts?.length) return noDataOptions(data)

@@ -1,0 +1,3 @@
+﻿source_record_id,commodity,year,flow,foreign_country_code,foreign_country_name,record_amount,remaining_amount,amount,unit,measure_type,locode,role,source,source_url,evidence_id,review_status,reviewed_by
+cfbfa37142afe20b304c1e1527e71e18,corn,2021,exports,0,0,7201362.0,7201362.0,,USD,value,,origin,comtrade,,,pending,
+39e04033dfce99165a877aa732e186b8,corn,2021,imports,0,0,8029865102.0,8029865102.0,,USD,value,,destination,comtrade,,,pending,

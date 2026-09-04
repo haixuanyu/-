@@ -1,0 +1,280 @@
+{
+  "version": "natural-gas-pipeline-reference-4",
+  "asOf": "2024-12-02",
+  "coordinateBasis": "公开资料中的起终点、跨境口岸、亚洲上游供气方向与主要枢纽代表坐标；EPSG:4326；主干管网及亚洲跨境接入示意，非精确 GIS 线位",
+  "coverage": "中国已投运主干管网及与其相连的亚洲跨境代表段",
+  "source": "国家发展改革委、国家管网集团公开资料",
+  "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+  "sourceUrls": [
+    "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+    "https://www.pipechina.com.cn/front/jtgg/6789.html",
+    "https://www.pipechina.com.cn/front/news/3002039.html",
+    "https://www.ndrc.gov.cn/fzggw/jgsj/yxj/sjdt/202206/t20220628_1329056.html",
+    "https://www.ndrc.gov.cn/xwdt/ztzl/nybzgzzl/gnjnybz/202102/t20210226_1268480.html",
+    "https://www.pipechina.com.cn/front/news/6860.html",
+    "https://www.ndrc.gov.cn/xwdt/ztzl/nybzgzzl/gnjnybz/202012/t20201229_1260778.html",
+    "https://www.nea.gov.cn/2019-12/04/c_138605276.htm"
+  ],
+  "pipelines": [
+    {
+      "id": "cn-west-east-1",
+      "name": "西气东输一线",
+      "system": "西气东输",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西向东",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "lunnan", "name": "新疆轮南", "lon": 84.25, "lat": 41.35},
+      "to": {"id": "shanghai-qingpu", "name": "上海青浦", "lon": 121.05, "lat": 31.15},
+      "path": [
+        {"id": "lunnan", "name": "新疆轮南", "lon": 84.25, "lat": 41.35, "hub": true},
+        {"id": "korla", "name": "库尔勒", "lon": 86.17, "lat": 41.77},
+        {"id": "hami", "name": "哈密", "lon": 93.51, "lat": 42.83, "hub": true},
+        {"id": "jiayuguan", "name": "嘉峪关", "lon": 98.29, "lat": 39.77},
+        {"id": "wuwei", "name": "武威", "lon": 102.64, "lat": 37.93},
+        {"id": "zhongwei", "name": "宁夏中卫", "lon": 105.19, "lat": 37.51, "hub": true},
+        {"id": "jingbian", "name": "陕西靖边", "lon": 108.79, "lat": 37.60},
+        {"id": "zhengzhou", "name": "郑州", "lon": 113.62, "lat": 34.75},
+        {"id": "hefei", "name": "合肥", "lon": 117.23, "lat": 31.82},
+        {"id": "nanjing", "name": "南京", "lon": 118.80, "lat": 32.06},
+        {"id": "shanghai-qingpu", "name": "上海青浦", "lon": 121.05, "lat": 31.15, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-west-east-2",
+      "name": "西气东输二线",
+      "system": "西气东输",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西向东南",
+      "crossBorder": true,
+      "foreignCountries": ["土库曼斯坦", "乌兹别克斯坦", "哈萨克斯坦"],
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/fzggw/jgsj/yxj/sjdt/202206/t20220628_1329056.html",
+      "from": {"id": "central-asia-gas-source", "name": "土库曼斯坦阿姆河气源区（示意）", "lon": 63.65, "lat": 39.40, "countryCode": "795", "countryName": "土库曼斯坦", "nodeType": "cross-border", "foreign": true},
+      "to": {"id": "guangzhou", "name": "广东广州", "lon": 113.26, "lat": 23.13},
+      "path": [
+        {"id": "central-asia-gas-source", "name": "土库曼斯坦阿姆河气源区（示意）", "lon": 63.65, "lat": 39.40, "countryCode": "795", "countryName": "土库曼斯坦", "nodeType": "cross-border", "foreign": true, "hub": true, "note": "亚洲上游气源方向代表坐标"},
+        {"id": "central-asia-gas-border", "name": "土库曼斯坦—乌兹别克斯坦边境", "lon": 58.39, "lat": 39.04, "countryCode": "795", "countryName": "土库曼斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "uzbekistan-center", "name": "乌兹别克斯坦中部", "lon": 66.90, "lat": 40.50, "countryCode": "860", "countryName": "乌兹别克斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "kazakhstan-south", "name": "哈萨克斯坦南部", "lon": 69.60, "lat": 42.30, "countryCode": "398", "countryName": "哈萨克斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "kazakhstan-khorgos", "name": "哈萨克斯坦霍尔果斯", "lon": 80.05, "lat": 44.18, "countryCode": "398", "countryName": "哈萨克斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "horgos", "name": "新疆霍尔果斯", "lon": 80.42, "lat": 44.21, "boundary": "中哈边境入境口", "hub": true},
+        {"id": "yining", "name": "伊宁", "lon": 81.32, "lat": 43.92},
+        {"id": "urumqi", "name": "乌鲁木齐", "lon": 87.62, "lat": 43.82, "hub": true},
+        {"id": "hami", "name": "哈密", "lon": 93.51, "lat": 42.83},
+        {"id": "zhongwei", "name": "宁夏中卫", "lon": 105.19, "lat": 37.51, "hub": true},
+        {"id": "xian", "name": "西安", "lon": 108.94, "lat": 34.34},
+        {"id": "jingmen", "name": "荆门", "lon": 112.20, "lat": 31.04},
+        {"id": "nanchang", "name": "南昌", "lon": 115.90, "lat": 28.68},
+        {"id": "guangzhou", "name": "广东广州", "lon": 113.26, "lat": 23.13, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-west-east-3",
+      "name": "西气东输三线",
+      "system": "西气东输",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西向东南",
+      "crossBorder": true,
+      "foreignCountries": ["土库曼斯坦", "乌兹别克斯坦", "哈萨克斯坦"],
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/fzggw/jgsj/yxj/sjdt/202206/t20220628_1329056.html",
+      "from": {"id": "central-asia-gas-source", "name": "土库曼斯坦阿姆河气源区（示意）", "lon": 63.65, "lat": 39.40, "countryCode": "795", "countryName": "土库曼斯坦", "nodeType": "cross-border", "foreign": true},
+      "to": {"id": "fuzhou", "name": "福建福州", "lon": 119.30, "lat": 26.08},
+      "path": [
+        {"id": "central-asia-gas-source", "name": "土库曼斯坦阿姆河气源区（示意）", "lon": 63.65, "lat": 39.40, "countryCode": "795", "countryName": "土库曼斯坦", "nodeType": "cross-border", "foreign": true, "hub": true, "note": "亚洲上游气源方向代表坐标"},
+        {"id": "central-asia-gas-border", "name": "土库曼斯坦—乌兹别克斯坦边境", "lon": 58.39, "lat": 39.04, "countryCode": "795", "countryName": "土库曼斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "uzbekistan-center", "name": "乌兹别克斯坦中部", "lon": 66.90, "lat": 40.50, "countryCode": "860", "countryName": "乌兹别克斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "kazakhstan-south", "name": "哈萨克斯坦南部", "lon": 69.60, "lat": 42.30, "countryCode": "398", "countryName": "哈萨克斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "kazakhstan-khorgos", "name": "哈萨克斯坦霍尔果斯", "lon": 80.05, "lat": 44.18, "countryCode": "398", "countryName": "哈萨克斯坦", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "horgos", "name": "新疆霍尔果斯", "lon": 80.42, "lat": 44.21, "boundary": "中哈边境入境口", "hub": true},
+        {"id": "turpan", "name": "吐鲁番", "lon": 89.19, "lat": 42.95},
+        {"id": "hami", "name": "哈密", "lon": 93.51, "lat": 42.83},
+        {"id": "zhongwei", "name": "宁夏中卫", "lon": 105.19, "lat": 37.51, "hub": true},
+        {"id": "xian", "name": "西安", "lon": 108.94, "lat": 34.34},
+        {"id": "jiujiang", "name": "九江", "lon": 115.99, "lat": 29.71},
+        {"id": "nanchang", "name": "南昌", "lon": 115.90, "lat": 28.68},
+        {"id": "fuzhou", "name": "福建福州", "lon": 119.30, "lat": 26.08, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-russia-east",
+      "name": "中俄东线",
+      "system": "东北能源通道",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "北向南",
+      "crossBorder": true,
+      "foreignCountries": ["俄罗斯"],
+      "sourceDate": "2024-12-02",
+      "sourceUrl": "https://www.pipechina.com.cn/front/news/3002039.html",
+      "from": {"id": "russia-chayanda-source", "name": "俄罗斯恰扬达气源方向（示意）", "lon": 114.00, "lat": 60.00, "countryCode": "643", "countryName": "俄罗斯", "nodeType": "cross-border", "foreign": true},
+      "to": {"id": "shanghai", "name": "上海", "lon": 121.47, "lat": 31.23},
+      "path": [
+        {"id": "russia-chayanda-source", "name": "俄罗斯恰扬达气源方向（示意）", "lon": 114.00, "lat": 60.00, "countryCode": "643", "countryName": "俄罗斯", "nodeType": "cross-border", "foreign": true, "hub": true, "note": "亚洲上游气源方向代表坐标"},
+        {"id": "russia-siberia-source", "name": "俄罗斯西伯利亚气源方向", "lon": 122.00, "lat": 55.00, "countryCode": "643", "countryName": "俄罗斯", "nodeType": "cross-border", "foreign": true, "hub": true, "note": "境外气源方向代表坐标"},
+        {"id": "russia-svobodny", "name": "俄罗斯阿穆尔州自由市", "lon": 128.13, "lat": 51.38, "countryCode": "643", "countryName": "俄罗斯", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "russia-blagoveshchensk", "name": "俄罗斯布拉戈维申斯克", "lon": 127.53, "lat": 50.27, "countryCode": "643", "countryName": "俄罗斯", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "heihe", "name": "黑龙江黑河", "lon": 127.53, "lat": 50.25, "boundary": "中俄边境入境口", "hub": true},
+        {"id": "harbin", "name": "哈尔滨", "lon": 126.64, "lat": 45.76},
+        {"id": "changchun", "name": "长春", "lon": 125.32, "lat": 43.90, "hub": true},
+        {"id": "shenyang", "name": "沈阳", "lon": 123.43, "lat": 41.80},
+        {"id": "beijing", "name": "北京", "lon": 116.40, "lat": 39.90, "hub": true},
+        {"id": "jinan", "name": "济南", "lon": 117.12, "lat": 36.65},
+        {"id": "taizhou", "name": "江苏泰州", "lon": 119.92, "lat": 32.45},
+        {"id": "shanghai", "name": "上海", "lon": 121.47, "lat": 31.23, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-myanmar",
+      "name": "中缅线",
+      "system": "西南能源通道",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西南向东北/东",
+      "crossBorder": true,
+      "foreignCountries": ["缅甸"],
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.pipechina.com.cn/front/news/6860.html",
+      "from": {"id": "myanmar-shwe-offshore", "name": "缅甸皎漂近海气源方向（示意）", "lon": 93.20, "lat": 19.05, "countryCode": "104", "countryName": "缅甸", "nodeType": "offshore-source", "foreign": true},
+      "to": {"id": "guigang", "name": "广西贵港", "lon": 109.60, "lat": 23.10},
+      "path": [
+        {"id": "myanmar-shwe-offshore", "name": "缅甸皎漂近海气源方向（示意）", "lon": 93.20, "lat": 19.05, "countryCode": "104", "countryName": "缅甸", "nodeType": "offshore-source", "foreign": true, "hub": true, "note": "海上气源方向代表坐标"},
+        {"id": "myanmar-kyaukphyu", "name": "缅甸皎漂", "lon": 93.55, "lat": 19.43, "countryCode": "104", "countryName": "缅甸", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "myanmar-mandalay", "name": "缅甸曼德勒", "lon": 96.08, "lat": 21.96, "countryCode": "104", "countryName": "缅甸", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "myanmar-lashio", "name": "缅甸腊戌", "lon": 97.75, "lat": 22.94, "countryCode": "104", "countryName": "缅甸", "nodeType": "cross-border", "foreign": true, "hub": true},
+        {"id": "ruili", "name": "云南德宏瑞丽", "lon": 97.85, "lat": 24.01, "boundary": "中缅边境入境口", "hub": true},
+        {"id": "kunming", "name": "昆明", "lon": 102.83, "lat": 24.88},
+        {"id": "guiyang", "name": "贵州贵阳", "lon": 106.63, "lat": 26.65, "hub": true},
+        {"id": "liuzhou", "name": "柳州", "lon": 109.42, "lat": 24.33},
+        {"id": "guigang", "name": "广西贵港", "lon": 109.60, "lat": 23.10, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-sichuan-east",
+      "name": "川气东送",
+      "system": "川渝气源通道",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西向东",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "dazhou", "name": "四川达州", "lon": 107.50, "lat": 31.21},
+      "to": {"id": "shanghai-qingpu", "name": "上海青浦", "lon": 121.05, "lat": 31.15},
+      "path": [
+        {"id": "dazhou", "name": "四川达州", "lon": 107.50, "lat": 31.21, "hub": true},
+        {"id": "chongqing", "name": "重庆忠县", "lon": 107.85, "lat": 30.30},
+        {"id": "wuhan", "name": "湖北武汉", "lon": 114.31, "lat": 30.52, "hub": true},
+        {"id": "nanjing", "name": "南京", "lon": 118.80, "lat": 32.06},
+        {"id": "shanghai-qingpu", "name": "上海青浦", "lon": 121.05, "lat": 31.15, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-shaanjing-1",
+      "name": "陕京一线",
+      "system": "陕京管道系统",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西北向华北",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28},
+      "to": {"id": "beijing-shijingshan", "name": "北京石景山", "lon": 116.19, "lat": 39.91},
+      "path": [
+        {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28, "hub": true},
+        {"id": "datong", "name": "山西大同", "lon": 113.30, "lat": 40.08},
+        {"id": "beijing-shijingshan", "name": "北京石景山", "lon": 116.19, "lat": 39.91, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-shaanjing-2",
+      "name": "陕京二线",
+      "system": "陕京管道系统",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西北向华北",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28},
+      "to": {"id": "beijing-tongzhou", "name": "北京通州", "lon": 116.66, "lat": 39.91},
+      "path": [
+        {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28, "hub": true},
+        {"id": "shuozhou", "name": "山西朔州", "lon": 112.43, "lat": 39.33},
+        {"id": "beijing-tongzhou", "name": "北京通州", "lon": 116.66, "lat": 39.91, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-shaanjing-3",
+      "name": "陕京三线",
+      "system": "陕京管道系统",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西北向华北",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28},
+      "to": {"id": "beijing-changping", "name": "北京昌平", "lon": 116.23, "lat": 40.22},
+      "path": [
+        {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28, "hub": true},
+        {"id": "yanan", "name": "延安", "lon": 109.49, "lat": 36.59},
+        {"id": "beijing-changping", "name": "北京昌平", "lon": 116.23, "lat": 40.22, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-shaanjing-4",
+      "name": "陕京四线",
+      "system": "陕京管道系统",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "西北向华北",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28},
+      "to": {"id": "beijing-shunyi", "name": "北京顺义", "lon": 116.65, "lat": 40.13},
+      "path": [
+        {"id": "yulin", "name": "陕西榆林", "lon": 109.73, "lat": 38.28, "hub": true},
+        {"id": "zhangjiakou", "name": "河北张家口", "lon": 114.89, "lat": 40.82},
+        {"id": "beijing-shunyi", "name": "北京顺义", "lon": 116.65, "lat": 40.13, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-zhonggui",
+      "name": "中贵联络线",
+      "system": "西北—西南联络通道",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "北向西南",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "zhongwei", "name": "宁夏中卫", "lon": 105.19, "lat": 37.51},
+      "to": {"id": "guiyang", "name": "贵州贵阳", "lon": 106.63, "lat": 26.65},
+      "path": [
+        {"id": "zhongwei", "name": "宁夏中卫", "lon": 105.19, "lat": 37.51, "hub": true},
+        {"id": "xian", "name": "西安", "lon": 108.94, "lat": 34.34},
+        {"id": "chongqing", "name": "重庆", "lon": 106.55, "lat": 29.56, "hub": true},
+        {"id": "guiyang", "name": "贵州贵阳", "lon": 106.63, "lat": 26.65, "hub": true}
+      ]
+    },
+    {
+      "id": "cn-xinyue-zhejiang-guangdong",
+      "name": "新气管道潜江—韶关段",
+      "system": "新粤浙通道",
+      "status": "operating",
+      "statusLabel": "已投运",
+      "direction": "北向南",
+      "sourceDate": "2023-12-05",
+      "sourceUrl": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/202312/P020231205363278799826.pdf",
+      "from": {"id": "qianjiang", "name": "湖北潜江", "lon": 112.90, "lat": 30.42},
+      "to": {"id": "shaoguan", "name": "广东韶关", "lon": 113.60, "lat": 24.81},
+      "path": [
+        {"id": "qianjiang", "name": "湖北潜江", "lon": 112.90, "lat": 30.42, "hub": true},
+        {"id": "changsha", "name": "湖南长沙", "lon": 112.94, "lat": 28.23},
+        {"id": "chenzhou", "name": "湖南郴州", "lon": 113.01, "lat": 25.77},
+        {"id": "shaoguan", "name": "广东韶关", "lon": 113.60, "lat": 24.81, "hub": true}
+      ]
+    }
+  ]
+}

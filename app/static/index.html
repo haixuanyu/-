@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://cdn.jsdelivr.net/npm/echarts@6/dist/echarts.min.js"></script>
+    <title>全球数据简报预览</title>
+    <style>
+        :root { --ink:#17201c; --muted:#68746d; --paper:#fcfcf8; --wash:#edf1e9; --line:#d6ddd4; --accent:#276749; --accent-deep:#174334; --warning:#9b5a16; }
+        * { box-sizing: border-box; }
+        body { min-height:100vh; margin:0; color:var(--ink); background:radial-gradient(circle at 84% 6%,rgba(182,209,165,.48),transparent 29rem),linear-gradient(135deg,#f4f5ef,#e8eee7); font-family:Georgia,"Noto Serif SC","Songti SC",serif; }
+        .shell { width:min(1180px,calc(100% - 32px)); margin:0 auto; padding:58px 0 80px; }
+        .masthead { display:flex; flex-wrap:wrap; justify-content:space-between; gap:24px; padding-bottom:28px; border-bottom:1px solid var(--line); }
+        .eyebrow { margin:0 0 10px; color:var(--accent); font:700 12px/1.2 "Microsoft YaHei",sans-serif; letter-spacing:.16em; }
+        h1 { margin:0; font-size:clamp(30px,5vw,52px); font-weight:600; }
+        .intro { max-width:500px; margin:12px 0 0; color:var(--muted); font:15px/1.8 "Microsoft YaHei",sans-serif; }
+        .toolbar { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; margin:28px 0 18px; }
+        .source-card { padding:16px; border:1px solid var(--line); border-radius:14px; background:rgba(252,252,248,.72); transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease; }
+        .source-card:hover,.source-card.is-active { border-color:var(--accent); transform:translateY(-2px); box-shadow:0 12px 28px rgba(30,59,43,.11); }
+        .source-name { display:block; margin-bottom:10px; font-weight:700; }
+        .source-mode { display:block; min-height:34px; margin:-4px 0 12px; color:var(--muted); font:12px/1.45 "Microsoft YaHei",sans-serif; }
+        button { padding:8px 10px; border:1px solid var(--accent); border-radius:7px; color:var(--accent-deep); background:transparent; cursor:pointer; font:13px/1.2 "Microsoft YaHei",sans-serif; }
+        button + button { margin-left:7px; }
+        button[data-action="generate"] { color:#fff; background:var(--accent); }
+        button[data-action="markdown"] { border-style:dashed; color:var(--warning); }
+        button[data-action="history"] { border-color:#829187; color:#41534a; background:rgba(255,255,255,.58); }
+        .source-card button { margin:4px 4px 0 0; }
+        .source-card button + button { margin-left:0; }
+        button:hover { filter:brightness(.95); }
+        button:disabled { cursor:wait; opacity:.55; }
+        #status { min-height:52px; display:flex; align-items:center; padding:14px 18px; border-left:4px solid var(--accent); color:var(--muted); background:rgba(255,255,255,.48); font:14px/1.6 "Microsoft YaHei",sans-serif; }
+        #status.is-error { border-left-color:var(--warning); color:#7d4510; }
+        #report-container { margin-top:20px; }
+        .empty-state { padding:54px 28px; border:1px dashed #bfc9bd; color:var(--muted); text-align:center; background:rgba(255,255,255,.38); font:15px/1.8 "Microsoft YaHei",sans-serif; }
+        .report { padding:clamp(22px,4vw,46px); border:1px solid rgba(214,221,212,.92); border-radius:18px; background:var(--paper); box-shadow:0 22px 50px rgba(30,52,37,.08); }
+        .report-header { margin-bottom:30px; }
+        .report-header h1 { margin:0 0 8px; font-size:clamp(27px,4vw,42px); }
+        .report-subtitle,.report-meta,.report-kpi-label,.report-kpi-secondary { color:var(--muted); }
+        .report-heading { margin-top:34px; }
+        .report-kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; }
+        .report-kpi { padding:20px; border-top:3px solid var(--accent); background:var(--wash); }
+        .report-kpi-label { margin-bottom:10px; font:13px/1.4 "Microsoft YaHei",sans-serif; }
+        .report-kpi-value { font-size:28px; font-weight:700; }
+        .report-kpi-secondary { margin-top:8px; font:13px/1.5 "Microsoft YaHei",sans-serif; }
+        .report-paragraph,.report-list { font:15px/1.9 "Microsoft YaHei",sans-serif; }
+        .report-source { margin:8px 0; font:14px/1.6 "Microsoft YaHei",sans-serif; }
+        .report-source-id { margin-right:8px; color:var(--accent); font-weight:700; }
+        .report-source-domain { margin-left:8px; color:var(--muted); }
+        .report-chart-section { margin:26px 0 32px; }
+        .report-chart-title { margin-bottom:12px; }
+        .report-chart { width:100%; height:360px; background:#fff; }
+        .markdown-report { font-family:"Microsoft YaHei",sans-serif; }
+        .markdown-report h1,.markdown-report h2 { font-family:Georgia,"Noto Serif SC","Songti SC",serif; }
+        .markdown-report h1 { margin:0 0 18px; font-size:clamp(27px,4vw,42px); }
+        .markdown-report h2 { margin:34px 0 14px; font-size:24px; }
+        .markdown-report p,.markdown-report li { font:15px/1.9 "Microsoft YaHei",sans-serif; }
+        .markdown-report blockquote { margin:10px 0; padding:8px 14px; border-left:3px solid var(--accent); background:var(--wash); color:var(--muted); font:14px/1.7 "Microsoft YaHei",sans-serif; }
+        .markdown-report ul { padding-left:22px; }
+        .markdown-report a { color:var(--accent-deep); }
+        .markdown-cursor { display:inline-block; width:7px; height:1.1em; margin-left:3px; vertical-align:-.16em; background:var(--accent); animation:blink .85s step-end infinite; }
+        @keyframes blink { 50% { opacity:0; } }
+        .report-meta { display:flex; flex-wrap:wrap; gap:12px; margin-top:18px; padding-top:14px; border-top:1px solid var(--line); font:13px/1.6 "Microsoft YaHei",sans-serif; }
+        .report-meta-item { white-space:nowrap; }
+        .search-summary { margin:0 0 14px; padding:10px 13px; border:1px solid #b9cfba; border-radius:9px; color:var(--accent-deep); background:#f1f7ee; font:13px/1.55 "Microsoft YaHei",sans-serif; }
+        .report-freshness { padding:4px 10px; border-radius:6px; background:var(--wash); font-weight:600; }
+        .history-panel { margin-top:20px; padding:22px; border:1px solid #c8d2c8; border-radius:16px; background:rgba(248,249,243,.88); box-shadow:0 16px 36px rgba(30,52,37,.06); }
+        .history-panel[hidden] { display:none; }
+        .history-header { display:flex; align-items:flex-end; justify-content:space-between; gap:18px; margin-bottom:16px; }
+        .history-kicker { margin:0 0 5px; color:var(--accent); font:700 11px/1.2 "Microsoft YaHei",sans-serif; letter-spacing:.14em; }
+        .history-title { margin:0; font-size:clamp(21px,3vw,28px); font-weight:600; }
+        .history-count { color:var(--muted); font:13px/1.5 "Microsoft YaHei",sans-serif; }
+        .history-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:10px; margin:0; padding:0; list-style:none; counter-reset:archive; }
+        .history-item { position:relative; min-height:172px; padding:17px 16px 15px 46px; border:1px solid var(--line); border-radius:11px; background:var(--paper); transition:border-color .18s ease,transform .18s ease,box-shadow .18s ease; counter-increment:archive; }
+        .history-item::before { content:counter(archive,decimal-leading-zero); position:absolute; top:18px; left:15px; color:#91a096; font:700 11px/1 Georgia,serif; }
+        .history-item:hover,.history-item.is-selected { transform:translateY(-2px); border-color:var(--accent); box-shadow:0 10px 24px rgba(30,59,43,.09); }
+        .history-date { display:block; margin-bottom:7px; color:var(--accent-deep); font:700 14px/1.3 "Microsoft YaHei",sans-serif; }
+        .history-generated { color:var(--muted); font:12px/1.5 "Microsoft YaHei",sans-serif; }
+        .history-summary { min-height:43px; margin:10px 0 14px; display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; font:13px/1.65 "Microsoft YaHei",sans-serif; }
+        .history-badge { display:inline-block; margin-right:7px; padding:3px 7px; border-radius:999px; color:#385447; background:#e3eee4; font:700 11px/1.2 "Microsoft YaHei",sans-serif; }
+        .history-badge.is-stale { color:#7d4510; background:#f5e7d6; }
+        .history-empty { grid-column:1/-1; padding:26px; border:1px dashed var(--line); color:var(--muted); text-align:center; font:14px/1.7 "Microsoft YaHei",sans-serif; }
+        @media (max-width:720px) { .shell{width:min(100% - 20px,1180px);padding-top:32px;} .toolbar{grid-template-columns:1fr;} .history-header{align-items:flex-start;flex-direction:column;gap:6px;} .report-chart{height:280px;} }
+    </style>
+</head>
+<body>
+<main class="shell">
+    <header class="masthead">
+        <div>
+            <p class="eyebrow">DATA BRIEFING / PREVIEW</p>
+            <h1>全球数据简报</h1>
+            <p class="intro">直接预览后端生成的 EIA、GDACS、FAO、Open-Meteo、EPU、SCFI/CCFI 航运指数与 GSCPI 简报，以及 World Bank、BDI 与 UN Comtrade 十类简报。图表由后端 ReportIR 转换为 ECharts 配置后在此页渲染。</p>
+        </div>
+    </header>
+    <section class="toolbar" aria-label="简报数据源">
+        <article class="source-card" data-source-card="eia">
+            <span class="source-name">EIA 能源价格</span>
+            <span class="source-mode">Web Search 优先 · 数值以 EIA 入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('eia')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('eia')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('eia')">历史</button>
+            <button data-action="generate" onclick="generateReport('eia')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="gdacs">
+            <span class="source-name">GDACS 全球灾害</span>
+            <span class="source-mode">Web Search 优先 · 预警等级以 GDACS 入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('gdacs')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('gdacs')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('gdacs')">历史</button>
+            <button data-action="generate" onclick="generateReport('gdacs')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="fao">
+            <span class="source-name">FAO 食品价格指数</span>
+            <span class="source-mode">Web Search 优先 · 指数以 FAO 入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('fao')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('fao')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('fao')">历史</button>
+            <button data-action="generate" onclick="generateReport('fao')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="openmeteo">
+            <span class="source-name">Open-Meteo 天气与海况</span>
+            <span class="source-mode">Web Search 优先 · 天气数值以入库快照为准</span>
+            <button data-action="load" onclick="loadLatestReport('openmeteo')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('openmeteo')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('openmeteo')">历史</button>
+            <button data-action="generate" onclick="generateReport('openmeteo')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="epu">
+            <span class="source-name">EPU 政策不确定性指数</span>
+            <span class="source-mode">Web Search 优先 · 指数以入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('epu')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('epu')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('epu')">历史</button>
+            <button data-action="generate" onclick="generateReport('epu')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="shipping">
+            <span class="source-name">SCFI / CCFI 航运指数</span>
+            <span class="source-mode">Web Search 优先 · 运价指数以入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('shipping')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('shipping')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('shipping')">历史</button>
+            <button data-action="generate" onclick="generateReport('shipping')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="gscpi">
+            <span class="source-name">GSCPI 全球供应链压力</span>
+            <span class="source-mode">Web Search 优先 · Z-score 以纽约联储入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('gscpi')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('gscpi')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('gscpi')">历史</button>
+            <button data-action="generate" onclick="generateReport('gscpi')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="worldbank">
+            <span class="source-name">World Bank 商品价格</span>
+            <span class="source-mode">Web Search 优先 · 商品价格以入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('worldbank')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('worldbank')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('worldbank')">历史</button>
+            <button data-action="generate" onclick="generateReport('worldbank')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="bdi">
+            <span class="source-name">BDI 干散货运价</span>
+            <span class="source-mode">Web Search 优先 · 指数以 fact_bdi 入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('bdi')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('bdi')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('bdi')">历史</button>
+            <button data-action="generate" onclick="generateReport('bdi')">生成简报</button>
+        </article>
+        <article class="source-card" data-source-card="comtrade">
+            <span class="source-name">UN Comtrade 国际贸易</span>
+            <span class="source-mode">Web Search 优先 · 金额与重量以入库数据为准</span>
+            <button data-action="load" onclick="loadLatestReport('comtrade')">查看最新</button>
+            <button data-action="markdown" onclick="loadLatestMarkdown('comtrade')">Markdown</button>
+            <button data-action="history" onclick="loadReportHistory('comtrade')">历史</button>
+            <button data-action="generate" onclick="generateReport('comtrade')">生成简报</button>
+        </article>
+    </section>
+    <div id="status" role="status">请选择一个数据源查看最新简报。</div>
+    <section id="history-panel" class="history-panel" aria-label="历史简报" hidden>
+        <header class="history-header">
+            <div>
+                <p class="history-kicker">BRIEFING ARCHIVE</p>
+                <h2 id="history-title" class="history-title">历史简报</h2>
+            </div>
+            <span id="history-count" class="history-count"></span>
+        </header>
+        <ol id="history-list" class="history-list"></ol>
+    </section>
+    <div id="report-container" class="empty-state">选择数据源后，可在这里查看后端生成的指标、分析与趋势图表。数据库数值是事实来源，Web Search 只补充背景。</div>
+</main>
+<script>
+    const charts = [];
+    const historyCache = new Map();
+    let markdownPlaybackVersion = 0;
+
+    function setStatus(message, isError = false) {
+        const status = document.getElementById("status");
+        status.textContent = message;
+        status.classList.toggle("is-error", isError);
+    }
+
+    function setActiveSource(source) {
+        document.querySelectorAll("[data-source-card]").forEach(card => {
+            card.classList.toggle("is-active", card.dataset.sourceCard === source);
+        });
+    }
+
+    function disposeCharts() {
+        charts.splice(0).forEach(chart => chart.dispose());
+    }
+
+    function stopMarkdownPlayback() {
+        markdownPlaybackVersion += 1;
+    }
+
+    function escapeHtml(value) {
+        return value.replace(/[&<>"']/g, character => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+        })[character]);
+    }
+
+    function renderInlineMarkdown(value) {
+        return escapeHtml(value)
+            .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+            .replace(/\[([^\]]+)]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    }
+
+    function renderMarkdown(markdown) {
+        const html = [];
+        const paragraph = [];
+        let listItems = [];
+        const flushParagraph = () => {
+            if (paragraph.length) {
+                html.push(`<p>${paragraph.join("<br>")}</p>`);
+                paragraph.splice(0);
+            }
+        };
+        const flushList = () => {
+            if (listItems.length) {
+                html.push(`<ul>${listItems.map(item => `<li>${item}</li>`).join("")}</ul>`);
+                listItems = [];
+            }
+        };
+
+        markdown.split("\n").forEach(rawLine => {
+            const line = rawLine.trimEnd();
+            if (!line.trim()) {
+                flushParagraph();
+                flushList();
+            } else if (/^###\s+/.test(line)) {
+                flushParagraph(); flushList();
+                html.push(`<h3>${renderInlineMarkdown(line.replace(/^###\s+/, ""))}</h3>`);
+            } else if (/^##\s+/.test(line)) {
+                flushParagraph(); flushList();
+                html.push(`<h2>${renderInlineMarkdown(line.replace(/^##\s+/, ""))}</h2>`);
+            } else if (/^#\s+/.test(line)) {
+                flushParagraph(); flushList();
+                html.push(`<h1>${renderInlineMarkdown(line.replace(/^#\s+/, ""))}</h1>`);
+            } else if (/^>\s?/.test(line)) {
+                flushParagraph(); flushList();
+                html.push(`<blockquote>${renderInlineMarkdown(line.replace(/^>\s?/, ""))}</blockquote>`);
+            } else if (/^-\s+/.test(line)) {
+                flushParagraph();
+                listItems.push(renderInlineMarkdown(line.replace(/^-\s+/, "")));
+            } else {
+                flushList();
+                paragraph.push(renderInlineMarkdown(line));
+            }
+        });
+        flushParagraph();
+        flushList();
+        return html.join("");
+    }
+
+    function playMarkdown(container, markdown, source) {
+        const version = ++markdownPlaybackVersion;
+        let offset = 0;
+        const charactersPerFrame = 4;
+        return new Promise(resolve => {
+            const renderNext = () => {
+                if (version !== markdownPlaybackVersion) {
+                    resolve(false);
+                    return;
+                }
+                offset = Math.min(offset + charactersPerFrame, markdown.length);
+                const cursor = offset < markdown.length ? '<span class="markdown-cursor" aria-label="正在输出"></span>' : "";
+                container.innerHTML = `<section class="report markdown-report">${renderMarkdown(markdown.slice(0, offset))}${cursor}</section>`;
+                if (offset < markdown.length) {
+                    window.setTimeout(renderNext, 16);
+                } else {
+                    resolve(true);
+                }
+            };
+            renderNext();
+        });
+    }
+
+    function initCharts(container) {
+        disposeCharts();
+        container.querySelectorAll(".report-chart").forEach(element => {
+            try {
+                const option = JSON.parse(element.dataset.chartOption || "{}");
+                const chart = echarts.init(element);
+                chart.setOption(option);
+                charts.push(chart);
+            } catch (error) {
+                console.error("图表初始化失败", error);
+            }
+        });
+    }
+
+    function initMarkdownCharts(container, chartDefinitions) {
+        const report = container.querySelector(".markdown-report");
+        if (!report) return;
+        chartDefinitions.forEach(chartDefinition => {
+            const section = document.createElement("section");
+            section.className = "report-chart-section";
+            const title = document.createElement("h3");
+            title.className = "report-chart-title";
+            title.textContent = chartDefinition.title;
+            const element = document.createElement("div");
+            element.id = chartDefinition.chart_id;
+            element.className = "report-chart";
+            section.append(title, element);
+            report.append(section);
+            const chart = echarts.init(element);
+            chart.setOption(chartDefinition.option);
+            charts.push(chart);
+        });
+    }
+
+    function setSourceBusy(source, busy) {
+        const card = document.querySelector(`[data-source-card="${source}"]`);
+        card?.querySelectorAll("button").forEach(button => { button.disabled = busy; });
+    }
+
+    function prependSearchSummary(container, calls) {
+        if (!Array.isArray(calls)) return;
+        const successfulCalls = calls.filter(call => call?.success).length;
+        const resultCount = calls.reduce(
+            (total, call) => total + (call?.success && Array.isArray(call.results) ? call.results.length : 0),
+            0,
+        );
+        const summary = document.createElement("p");
+        summary.className = "search-summary";
+        summary.dataset.searchSummary = "true";
+        summary.textContent = calls.length
+            ? `本次 Web Search：${calls.length} 次调用，${successfulCalls} 次成功，${resultCount} 条候选来源。`
+            : "本次报告未调用 Web Search；已仅依据入库数据生成。";
+        container.prepend(summary);
+    }
+
+    async function appendSearchSummary(container, source) {
+        try {
+            const response = await fetch(`/api/reports/${source}/latest`);
+            if (!response.ok) return;
+            const payload = await response.json();
+            prependSearchSummary(container, payload?.report?.search?.calls);
+        } catch (error) {
+            console.warn("无法读取 Web Search 摘要", error);
+        }
+    }
+
+    function formatArchiveDate(value, includeTime = false) {
+        if (!value) return "日期未知";
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return value;
+        return new Intl.DateTimeFormat("zh-CN", {
+            year: "numeric", month: "2-digit", day: "2-digit",
+            ...(includeTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+        }).format(date);
+    }
+
+    function getReportSummary(item) {
+        return item?.report?.analysis?.summary
+            || item?.report?.summary
+            || "该版本已归档，可打开查看完整指标、分析与图表。";
+    }
+
+    function renderHistoryList(source, payload) {
+        const panel = document.getElementById("history-panel");
+        const list = document.getElementById("history-list");
+        document.getElementById("history-title").textContent = `${source.toUpperCase()} 历史简报`;
+        document.getElementById("history-count").textContent = `共 ${payload.total} 份 · 当前显示 ${payload.items.length} 份`;
+        list.innerHTML = "";
+        panel.hidden = false;
+
+        if (!payload.items.length) {
+            const empty = document.createElement("li");
+            empty.className = "history-empty";
+            empty.textContent = "暂无历史简报，请先生成一份简报。";
+            list.append(empty);
+            return;
+        }
+
+        payload.items.forEach(item => {
+            const entry = document.createElement("li");
+            entry.className = "history-item";
+            entry.dataset.historyId = String(item.id);
+
+            const dataDate = document.createElement("span");
+            dataDate.className = "history-date";
+            dataDate.textContent = `数据截至 ${formatArchiveDate(item.data_as_of)}`;
+
+            const generated = document.createElement("div");
+            generated.className = "history-generated";
+            generated.textContent = `生成于 ${formatArchiveDate(item.generated_at, true)} · #${item.id}`;
+
+            const summary = document.createElement("p");
+            summary.className = "history-summary";
+            summary.textContent = getReportSummary(item);
+
+            const badge = document.createElement("span");
+            badge.className = `history-badge${item.freshness?.status === "stale" ? " is-stale" : ""}`;
+            badge.textContent = item.freshness?.status === "fresh" ? "数据新鲜" : item.freshness?.status === "stale" ? "历史数据" : "状态未知";
+
+            const openButton = document.createElement("button");
+            openButton.type = "button";
+            openButton.textContent = "打开此版本";
+            openButton.addEventListener("click", () => loadHistoricalReport(source, item.id));
+
+            entry.append(dataDate, generated, summary, badge, openButton);
+            list.append(entry);
+        });
+    }
+
+    async function loadReportHistory(source) {
+        stopMarkdownPlayback();
+        setActiveSource(source);
+        setSourceBusy(source, true);
+        setStatus(`正在读取 ${source.toUpperCase()} 历史简报…`);
+        try {
+            const response = await fetch(`/api/reports/${source}/history?offset=0&limit=12`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const payload = await response.json();
+            if (!Array.isArray(payload.items) || typeof payload.total !== "number") {
+                throw new Error("历史简报响应格式无效");
+            }
+            historyCache.set(source, payload.items);
+            renderHistoryList(source, payload);
+            setStatus(`${source.toUpperCase()} 历史简报已加载：共 ${payload.total} 份。`);
+        } catch (error) {
+            setStatus(`读取历史失败：${error.message}`, true);
+        } finally {
+            setSourceBusy(source, false);
+        }
+    }
+
+    async function loadHistoricalReport(source, reportId) {
+        const container = document.getElementById("report-container");
+        stopMarkdownPlayback();
+        disposeCharts();
+        setStatus(`正在打开 ${source.toUpperCase()} 历史简报 #${reportId}…`);
+        container.classList.remove("empty-state");
+        container.innerHTML = "";
+        try {
+            const response = await fetch(`/api/reports/${source}/history/${reportId}/render`);
+            if (!response.ok) throw new Error(response.status === 404 ? "该历史简报不存在" : `HTTP ${response.status}`);
+            container.innerHTML = await response.text();
+            initCharts(container);
+            const item = (historyCache.get(source) || []).find(candidate => candidate.id === reportId);
+            prependSearchSummary(container, item?.report?.search?.calls);
+            document.querySelectorAll("[data-history-id]").forEach(entry => {
+                entry.classList.toggle("is-selected", entry.dataset.historyId === String(reportId));
+            });
+            setStatus(`${source.toUpperCase()} 历史简报 #${reportId} 已打开（${charts.length} 张图表）。`);
+            container.scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch (error) {
+            container.classList.add("empty-state");
+            container.textContent = error.message;
+            setStatus(`读取历史版本失败：${error.message}`, true);
+        }
+    }
+
+    async function loadLatestReport(source) {
+        const container = document.getElementById("report-container");
+        stopMarkdownPlayback();
+        setActiveSource(source);
+        setStatus(`正在读取 ${source.toUpperCase()} 最新简报…`);
+        disposeCharts();
+        container.classList.remove("empty-state");
+        container.innerHTML = "";
+        try {
+            const response = await fetch(`/api/reports/${source}/latest/render`);
+            if (!response.ok) {
+                if (response.status === 404) {
+                    throw new Error("还没有生成过简报，请先点击“生成简报”");
+                }
+                throw new Error(`HTTP ${response.status}`);
+            }
+            container.innerHTML = await response.text();
+            initCharts(container);
+            await appendSearchSummary(container, source);
+            setStatus(`${source.toUpperCase()} 最新简报已加载（${charts.length} 张图表，可在报告顶部查看 Web Search 状态）。`);
+        } catch (error) {
+            container.classList.add("empty-state");
+            container.textContent = error.message;
+            setStatus(`读取失败：${error.message}`, true);
+        }
+    }
+
+    async function loadLatestMarkdown(source) {
+        const container = document.getElementById("report-container");
+        stopMarkdownPlayback();
+        setActiveSource(source);
+        setSourceBusy(source, true);
+        setStatus(`正在读取 ${source.toUpperCase()} Markdown 简报…`);
+        disposeCharts();
+        container.classList.remove("empty-state");
+        container.innerHTML = "";
+        try {
+            const response = await fetch(`/api/reports/${source}/latest/markdown/render`);
+            if (!response.ok) {
+                if (response.status === 404) {
+                    throw new Error("还没有生成过简报，请先点击“生成简报”");
+                }
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const payload = await response.json();
+            if (typeof payload.markdown !== "string" || !Array.isArray(payload.charts)) {
+                throw new Error("Markdown 响应格式无效");
+            }
+            setStatus(`${source.toUpperCase()} Markdown 已获取，正在逐字呈现…`);
+            const completed = await playMarkdown(container, payload.markdown, source);
+            if (completed) {
+                initMarkdownCharts(container, payload.charts);
+                setStatus(`${source.toUpperCase()} Markdown 简报已播放完成，并加载 ${charts.length} 张图表。`);
+            }
+        } catch (error) {
+            container.classList.add("empty-state");
+            container.textContent = error.message;
+            setStatus(`读取失败：${error.message}`, true);
+        } finally {
+            setSourceBusy(source, false);
+        }
+    }
+
+    async function generateReport(source) {
+        setActiveSource(source);
+        setSourceBusy(source, true);
+        setStatus(`正在生成 ${source.toUpperCase()} 简报，并优先检索公开网络背景；首次调用可能需要一些时间…`);
+        try {
+            const response = await fetch(`/api/reports/${source}/generate`, { method: "POST" });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const result = await response.json();
+            await loadLatestReport(source);
+            setStatus(`${source.toUpperCase()} 简报${result.status === "skipped" ? "无需重新生成，已加载最新版本" : "已生成并加载"}。`);
+        } catch (error) {
+            setStatus(`生成失败：${error.message}`, true);
+        } finally {
+            setSourceBusy(source, false);
+        }
+    }
+
+    window.addEventListener("resize", () => charts.forEach(chart => chart.resize()));
+    window.addEventListener("beforeunload", disposeCharts);
+</script>
+</body>
+</html>

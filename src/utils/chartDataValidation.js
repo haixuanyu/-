@@ -12,7 +12,10 @@ const TIME_SERIES_FIELDS = Object.freeze({
   C05: ['values', 'imports', 'exports', 'balance'],
   C06: ['values', 'supply', 'demand', 'stock', 'supplyReference', 'demandReference'],
   C10: ['values', 'netImport'],
-  C12: ['values', 'index', 'selectedCommodityIndex', 'energyContribution', 'metalsContribution', 'agricultureContribution'],
+  // C12 renders the fixed-base index trend.  Contribution arrays may remain
+  // in the backend payload for audit/detail consumers, but they are not
+  // required for the overview chart to render.
+  C12: ['values', 'index', 'selectedCommodityIndex'],
   C14: ['values', 'z', 'inventoryZ', 'importsZ', 'balanceZ', 'ma', 'upper', 'lower'],
   C15: ['values', 'energy', 'food', 'selectedCommodityIndex', 'rollingCorrelation'],
   C16: ['values', 'temperatureZ', 'precipitationZ', 'price'],
@@ -35,6 +38,99 @@ function issue(code, message, severity = 'warning', fields = []) {
 function markChanged(state) {
   state.changed = true
   state.revision = (state.revision || 0) + 1
+}
+
+function finiteNumber(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function repairLegacyPartialC11(chart, state) {
+  if (!chart || typeof chart !== 'object' || Array.isArray(chart)) return chart
+  const meta = chart.meta && typeof chart.meta === 'object' ? chart.meta : {}
+  if (meta.qualityStatus !== 'invalid') return chart
+  const issues = Array.isArray(meta.qualityIssues) ? meta.qualityIssues : []
+  const errors = issues.filter(item => item?.severity === 'error')
+  if (!errors.length || !errors.every(item => item?.code === 'INSUFFICIENT_BASELINE')) return chart
+
+  const rawDetails = Array.isArray(chart.dimensionDetails) && chart.dimensionDetails.length
+    ? chart.dimensionDetails
+    : Array.isArray(meta.dimensionDetails) ? meta.dimensionDetails : []
+  const details = rawDetails.filter(item => item && typeof item === 'object').map(item => ({ ...item }))
+  const existingRisk = Array.isArray(chart.riskValues) ? chart.riskValues : []
+  const existingState = Array.isArray(chart.stateValues) ? chart.stateValues : []
+  const existingPrevious = Array.isArray(chart.previous) ? chart.previous : []
+  const indicators = Array.isArray(chart.indicators) && chart.indicators.length
+    ? [...chart.indicators]
+    : Array.isArray(meta.indicators) && meta.indicators.length
+      ? [...meta.indicators]
+      : details.map(item => item.name).filter(Boolean)
+  const dimensionCount = Math.max(6, indicators.length, details.length, existingRisk.length, existingState.length, existingPrevious.length)
+  const riskValues = []
+  const stateValues = []
+  const previous = []
+  const repairedDetails = []
+  for (let index = 0; index < dimensionCount; index += 1) {
+    const detail = details[index] ? { ...details[index] } : null
+    const current = finiteNumber(detail?.current) ?? finiteNumber(existingRisk[index])
+    const prior = finiteNumber(detail?.previous) ?? finiteNumber(existingPrevious[index])
+    const stateValue = finiteNumber(existingState[index]) ?? current
+    riskValues.push(current)
+    stateValues.push(stateValue)
+    previous.push(prior)
+    if (detail) {
+      detail.current = current
+      detail.previous = prior
+      repairedDetails.push(detail)
+    }
+  }
+  const availableDimensions = riskValues.filter(value => value != null).length
+  if (!availableDimensions) return chart
+
+  const repairedIndicators = indicators.length
+    ? indicators.concat(Array.from({ length: Math.max(0, dimensionCount - indicators.length) }, (_, index) => `风险维度 ${indicators.length + index + 1}`))
+    : Array.from({ length: dimensionCount }, (_, index) => `风险维度 ${index + 1}`)
+  const missingDimensions = repairedDetails
+    .filter(item => item.name && item.current == null)
+    .map(item => String(item.name))
+  const repairedIssues = issues.map(item => item?.code === 'INSUFFICIENT_BASELINE' && item?.severity === 'error'
+    ? { ...item, severity: 'warning' }
+    : item)
+  const repairedMeta = {
+    ...meta,
+    qualityStatus: 'warning',
+    isPartial: true,
+    visualForm: availableDimensions < 3 ? 'metricCards' : 'radar',
+    availableDimensions,
+    dimensionDetails: repairedDetails.length ? repairedDetails : details,
+    missingDimensions,
+    qualityIssues: repairedIssues,
+  }
+  if (Array.isArray(meta.sources)) {
+    repairedMeta.sources = meta.sources.map(source => {
+      if (!source || typeof source !== 'object') return source
+      const sourceIssues = Array.isArray(source.qualityIssues) ? source.qualityIssues : []
+      const sourceErrors = sourceIssues.filter(item => item?.severity === 'error')
+      if (source.qualityStatus !== 'invalid' || (sourceErrors.length && !sourceErrors.every(item => item?.code === 'INSUFFICIENT_BASELINE'))) return source
+      return {
+        ...source,
+        qualityStatus: 'warning',
+        qualityIssues: sourceIssues.length ? sourceIssues.map(item => item?.code === 'INSUFFICIENT_BASELINE' && item?.severity === 'error' ? { ...item, severity: 'warning' } : item) : repairedIssues,
+      }
+    })
+  }
+  markChanged(state)
+  return {
+    ...chart,
+    indicators: repairedIndicators,
+    riskValues,
+    stateValues,
+    previous,
+    dimensionDetails: repairedDetails.length ? repairedDetails : details,
+    availableDimensions,
+    meta: repairedMeta,
+  }
 }
 
 function dateOrder(value) {
@@ -202,7 +298,8 @@ export function normalizeDashboardPayload(payload) {
   const state = { changed: false, revision: 0 }
   const charts = {}
   Object.entries(payload.charts).forEach(([chartId, chart]) => {
-    const normalised = normaliseAlignedSeries(chartId, chart, state)
+    const repaired = chartId === 'C11' ? repairLegacyPartialC11(chart, state) : chart
+    const normalised = normaliseAlignedSeries(chartId, repaired, state)
     const sanitized = sanitizeNonFinite(normalised, state)
     const result = validation.charts[chartId]
     if (result?.issues?.length) {

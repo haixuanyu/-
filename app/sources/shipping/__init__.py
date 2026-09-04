@@ -1,0 +1,1 @@
+"""Shipping indices report source."""
